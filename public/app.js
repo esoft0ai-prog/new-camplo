@@ -24,7 +24,7 @@
   var S = {
     briefDismissed: store('camplo-brief') === new Date().toDateString(),
     insightFilter: 'All', leadFilter: { status: 'all', campaign: 'all', assignee: 'all', sort: 'newest' },
-    slaTab: 'live', slaDay: null, chatOpen: false, depthOpen: false, depth: 'Standard', editNote: null, editingOverview: false,
+    slaTab: 'live', slaDay: null, chatOpen: false, ai: false, z2c: store('camplo-z2') === '1', z4: store('camplo-z4') || 'open', pulse: false, depthOpen: false, depth: 'Standard', editNote: null, editingOverview: false,
     chatPending: false, uploadStep: 1, uploadId: null, refreshing: false,
   };
 
@@ -110,7 +110,7 @@
   function mapMember(m) {
     var p = m.performance || {};
     return {
-      id: m.id, name: m.name, email: m.email, role: m.role.toUpperCase(), initials: m.initials, lastActive: ms(m.lastActiveAt),
+      id: m.id, name: m.name, email: m.email, role: cap(m.role), initials: m.initials, lastActive: ms(m.lastActiveAt),
       avatarUrl: m.avatarUrl, permissions: m.permissions || {}, overrides: m.permissionOverrides || {},
       week: p.avgThisWeekMs == null ? null : Math.round(p.avgThisWeekMs / 1000), avg30: p.avg30dMs == null ? null : Math.round(p.avg30dMs / 1000),
       ackRate: p.acknowledgmentRate == null ? null : Math.round(p.acknowledgmentRate * 100), breaches: p.breachesThisWeek || 0,
@@ -135,9 +135,18 @@
   }
 
   var reloadTimer = null;
+  /** Critical events (new overdue lead, webhook offline, new priority flag) pulse the docked live tab once. */
+  function critical() { return D ? D.live.overdueCount + D.pages.filter(function (p) { return p.hook === 'offline' && p.status === 'ACTIVE'; }).length + D.insights.filter(function (i) { return i.priority; }).length : 0; }
   function reload(soon) {
     clearTimeout(reloadTimer);
-    reloadTimer = setTimeout(function () { if (D) loadCore().then(function () { render(true); }, function () {}); }, soon ? 0 : 400);
+    reloadTimer = setTimeout(function () {
+      if (!D) return;
+      var before = critical();
+      loadCore().then(function () {
+        if (S.z4 === 'docked' && !S.ai && critical() > before) { S.pulse = true; setTimeout(function () { S.pulse = false; }, 1300); }
+        render(true);
+      }, function () {});
+    }, soon ? 0 : 400);
   }
 
   // Real-time: SSE channels trigger a debounced reload of core data.
@@ -194,11 +203,12 @@
   }
   function fmtDate(ts) { return ts ? new Date(ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'; }
   function speedClass(sec) { return sec == null ? 'muted' : sec < 300 ? 'green' : sec < 1800 ? 'amber' : 'red'; }
-  function healthBadge(h) { return h ? '<span class="badge ' + ({ HEALTHY: 'b-green', WATCH: 'b-amber', CRITICAL: 'b-red' }[h]) + '">' + h + '</span>' : planChip('growth'); }
+  function healthBadge(h) { return h ? '<span class="badge ' + ({ HEALTHY: 'b-green', WATCH: 'b-amber', CRITICAL: 'b-red' }[h]) + '">' + cap(h.toLowerCase()) + '</span>' : planChip('growth'); }
+  function sc(s) { s = String(s || '').replace(/_/g, ' ').toLowerCase(); return cap(s); }
   /** Campaign status chip: Complete / Paused, else the live Health Pulse. */
   function statusBadge2(c) { return c.status === 'COMPLETE' ? '<span class="badge b-blue">Complete</span>' : c.status === 'PAUSED' ? '<span class="badge b-grey">Paused</span>' : healthBadge(c.health); }
   function avatarInner(u) { return u.avatarUrl ? '<img src="' + esc(u.avatarUrl) + '" alt="" style="width:100%;height:100%;object-fit:cover" />' : esc(u.initials); }
-  function av(id, size) { var u = D && D.me && id === D.me.id ? Object.assign({}, user(id), { avatarUrl: D.me.avatarUrl }) : user(id); return '<span class="avatar ' + (size ? 's' + size : '') + '" title="' + esc(u.name) + '">' + avatarInner(u) + '</span>'; }
+  function av(id, size) { var u = D && D.me && id === D.me.id ? Object.assign({}, user(id), { avatarUrl: D.me.avatarUrl }) : user(id); return '<span class="avatar ' + (size ? 's' + size : '') + '" title="' + esc(u.name) + '" style="' + (u.avatarUrl ? '' : hueStyle(id)) + '">' + avatarInner(u) + '</span>'; }
   function first(id) { return user(id).name.split(' ')[0]; }
   function isOwner() { return D && D.me.role === 'owner'; }
   function canManage() { return D && D.me.role !== 'member'; }
@@ -236,7 +246,7 @@
 
   // ================================================================ routing
   function route() {
-    var h = location.hash.replace(/^#\/?/, '') || 'dashboard';
+    var h = location.hash.replace(/^#\/?/, '') || (isPhone() ? 'feed' : 'home');
     var parts = h.split('?');
     return { parts: parts[0].split('/'), query: new URLSearchParams(parts[1] || '') };
   }
@@ -249,21 +259,25 @@
     if (!soft) closeOverlay();
     document.body.classList.toggle('has-mnav', !PUBLIC[top]);
     var html;
-    // D-NEW-17: phones get the AI feed, AI chat and magic-link acknowledgment only; everything else is desktop/tablet.
+    // Mobile build: phones get Feed, Notes and Ask Camplo only; desktop surfaces end at the notice sheet.
     if (!PUBLIC[top] && top !== 'feed' && top !== 'notes' && top !== 'onboarding' && isPhone()) { location.replace('#/feed'); return; }
     if (PUBLIC[top]) html = publicScreen(top, r);
     else if (!D) { html = bootScreen(); boot(); }
     else html = shell(r.parts, r.query);
-    var y = window.scrollY;
+    // Zones scroll independently: keep canvas, live panel and chat positions (and an unsent chat draft) across soft renders.
+    var z3 = document.getElementById('z3'), z4 = document.getElementById('z4'), ci = document.getElementById('chatInput');
+    var keep = { y: window.scrollY, z3: z3 ? z3.scrollTop : 0, z4: z4 ? z4.scrollTop : 0, draft: ci ? ci.value : '', focus: ci && document.activeElement === ci };
     app.innerHTML = brandify(html);
-    if (soft) window.scrollTo(0, y); else window.scrollTo(0, 0);
-    if (S.chatOpen && soft) refreshChat();
+    var n3 = document.getElementById('z3'), n4 = document.getElementById('z4');
+    if (soft) { window.scrollTo(0, keep.y); if (n3) n3.scrollTop = keep.z3; if (n4 && !S.ai) n4.scrollTop = keep.z4; } else window.scrollTo(0, 0);
+    if (S.ai && !isPhone()) { var sc = document.getElementById('chatScroll'); if (sc) sc.scrollTop = sc.scrollHeight; var ni = document.getElementById('chatInput'); if (ni) { ni.value = keep.draft; document.getElementById('chatSend').disabled = !keep.draft.trim(); if (keep.focus) ni.focus(); } }
+    if (S.chatOpen && soft && isPhone()) refreshChat();
     tick(); tickSlow();
   }
   window.addEventListener('hashchange', function () { render(); });
   function isPhone() { return window.matchMedia('(max-width: 767px)').matches; }
   var wasPhone = isPhone();
-  window.addEventListener('resize', function () { var p = isPhone(); if (p !== wasPhone) { wasPhone = p; if (!p && route().parts[0] === 'feed') go('dashboard'); else render(true); } });
+  window.addEventListener('resize', function () { var p = isPhone(); if (p !== wasPhone) { wasPhone = p; if (!p && (route().parts[0] === 'feed' || route().parts[0] === 'notes')) go('home'); else if (p) { S.ai = false; render(true); } else render(true); } });
 
   var booting = false;
   function boot() {
@@ -282,10 +296,25 @@
   }
   function bootScreen() { return '<div class="auth"><div class="col" style="align-items:center;gap:16px"><div class="auth-logo">C<span>.</span></div><div class="load-dots"><i></i><i></i><i></i><i></i><i></i></div><div class="small">Opening the watchtower…</div></div></div>'; }
 
-  // ================================================================ shell
+  // ================================================================ shell (desktop spec §3: four zones)
+  var NAV = [['home', 'Home', 'home'], ['campaigns', 'Campaigns', 'campaigns'], ['leads', 'Leads', 'leads'], ['pages', 'Pages', 'pages'], ['sla', 'SLA', 'sla'], ['team-notes', 'Team notes', 'note']];
+  function sectionOf(top) { return top === 'dashboard' ? 'home' : top === 'me' || top === 'my-performance' ? 'team-notes' : top; }
+  function navCounts() {
+    var open = D.leads.filter(function (l) { return !l.respondedAt; }).length;
+    return {
+      campaigns: [D.campaigns.filter(function (c) { return c.status !== 'COMPLETE'; }).length, false],
+      leads: [open, open > 0], sla: [D.live.overdueCount, D.live.overdueCount > 0],
+      pages: [D.pages.filter(function (p) { return p.status === 'ACTIVE'; }).length, false],
+      'team-notes': [unreadMine(), unreadMine() > 0],
+    };
+  }
+
   function shell(p, q) {
     var top = p[0], body;
-    if (top === 'dashboard') body = dashboard();
+    if (top === 'onboarding') return onboarding(+p[1] || 1);
+    if (isPhone()) return mobileShell(p, q);
+    if (top === 'home' || top === 'dashboard') body = home();
+    else if (top === 'campaigns' && !p[1]) body = campaignsScreen();
     else if (top === 'leads' && p[1]) body = dossier(p[1]);
     else if (top === 'leads') body = leadInbox(q);
     else if (top === 'campaigns' && p[2] === 'leads' && p[3]) body = dossier(p[3]);
@@ -294,65 +323,141 @@
     else if (top === 'sla') { if (q.get('tab') === 'config') { location.replace('#/settings/sla'); return ''; } body = slaScreen(); }
     else if (top === 'team-notes') body = teamNotesScreen();
     else if (top === 'me' || top === 'my-performance') body = myPerformance();
-    else if (top === 'settings') body = settingsScreen(p[1] || (isOwner() ? 'workspace' : 'team'));
-    else if (top === 'onboarding') return onboarding(+p[1] || 1);
-    else if (top === 'feed') body = mobileFeed();
-    else if (top === 'notes') body = mobileNotes();
-    else body = '<div class="page">' + empty('target', 'Nothing here.', 'That screen does not exist.', '<a class="btn btn-ghost" href="#/dashboard">Back to dashboard</a>') + '</div>';
-    return topnav(top) + strip() + (D.ws.hasMarketingStack === false && D.ws.stackCheckCompleted && isOwner() && !S.stackBannerHidden
-      ? '<div class="page" style="padding-bottom:0;padding-top:16px"><div class="banner amber">' + ic('warn', 15) + ' Connect a marketing tool to start receiving leads. <a href="#/settings/integrations">View setup guide</a><button class="x" data-act="hideStack">×</button></div></div>' : '') +
-      '<main>' + body + '</main>' + dock() +
-      '<button class="brain-fab" data-act="chat">' + ic('brain', 18) + '<span>Ask Camplo</span></button>' +
-      '<nav class="mnav"><button class="' + (top === 'feed' || top === 'dashboard' ? 'active' : '') + '" data-go="feed">' + ic('feed', 20) + 'Feed</button><button class="' + (top === 'notes' ? 'active' : '') + '" data-go="notes" style="position:relative">' + ic('note', 20) + 'Notes' + (unreadMine() ? '<span class="dot-badge" style="position:absolute;top:2px;right:calc(50% - 22px);min-width:16px;height:16px;padding:0 4px;border-radius:9999px;background:var(--status-red);color:#fff;font:600 10px/16px var(--f-body)">' + unreadMine() + '</span>' : '') + '</button></nav>';
+    else if (top === 'settings') body = settingsScreen(p[1] || (isOwner() ? 'workspace' : 'profile'));
+    else if (top === 'feed' || top === 'notes') { location.replace('#/home'); return ''; }
+    else body = '<div class="page"><div class="t-body">Nothing here.</div><div class="small">That screen does not exist. <a href="#/home">Back to home</a></div></div>';
+    var sec = sectionOf(top);
+    var stack = D.ws.hasMarketingStack === false && D.ws.stackCheckCompleted && isOwner() && !S.stackBannerHidden
+      ? '<div class="page" style="padding-bottom:0"><div class="banner amber">' + ic('warn', 15) + ' Connect a marketing tool to start receiving leads. <a href="#/settings/integrations">View setup guide</a><button class="x" data-act="hideStack">×</button></div></div>' : '';
+    var docked = S.z4 === 'docked' && !S.ai;
+    return '<div class="app">' + rail(sec) +
+      '<div class="frame">' + topbar() +
+      '<div class="zbody">' +
+      '<div class="z2wrap' + (S.z2c ? ' collapsed' : '') + '">' + navSide(sec) + '</div>' +
+      '<button class="ztoggle" data-act="z2" aria-label="' + (S.z2c ? 'Show navigation' : 'Hide navigation') + '">' + (S.z2c ? '▶' : '◀') + '</button>' +
+      '<div class="z3" id="z3"><main>' + stack + body + '</main></div>' +
+      (docked ? dockTab() : '') +
+      '<div class="z4wrap' + (S.ai ? ' ai' : '') + (docked ? ' docked' : '') + '"><aside class="z4" id="z4">' + (S.ai ? chatInner() : liveRail(sec, p)) + '</aside></div>' +
+      '</div></div></div>';
   }
 
-  function topnav(top) {
-    var tabs = [['dashboard', 'Campaign'], ['leads', 'Leads'], ['pages', 'Pages'], ['sla', 'SLA'], ['team-notes', 'Team Notes']];
-    var active = top === 'campaigns' ? 'dashboard' : top;
-    var sp = D.live.avgResponseTime == null ? null : Math.round(D.live.avgResponseTime / 1000);
+  /** Zone 1 — the spine: logo + six section icons, nothing else. */
+  function rail(sec) {
+    return '<nav class="z1" aria-label="Sections"><a class="mark" href="#/home" aria-label="Camplo home">c<span>.</span></a>' +
+      NAV.map(function (n) { return '<a class="ri tip r' + (sec === n[0] ? ' on' : '') + '" data-tip="' + n[1] + '" href="#/' + n[0] + '" aria-label="' + n[1] + '">' + ic(n[2], 20) + '</a>'; }).join('') + '</nav>';
+  }
+
+  /** Top bar: ⌘K search · spacer · Ask Camplo · bell · avatar. */
+  function topbar() {
     var unread = D.notifs.unreadCount;
-    var od = D.live.overdueCount;
-    return '<header class="topnav">' +
-      '<div class="logo" data-go="dashboard" aria-label="Camplo home">C<span>.</span></div>' +
-      '<nav class="tabs">' + tabs.map(function (t) { return '<a class="tab ' + (active === t[0] ? 'active' : '') + '" href="#/' + t[0] + '">' + t[1] + '</a>'; }).join('') + '</nav>' +
+    return '<header class="topbar">' +
       '<div class="search" id="search"><span class="ico">' + ic('search', 15) + '</span><input id="searchInput" placeholder="Search campaigns, leads, pages" autocomplete="off" /><kbd>⌘K</kbd></div>' +
-      '<div class="nav-right">' +
-      (od ? '<div class="mobile-only row"><span class="badge b-red b-bold">' + od + ' overdue</span></div>' : '') +
-      '<div class="stl" data-go="sla" title="Workspace Speed-to-Lead"><span class="label">Avg response</span><b class="' + speedClass(sp) + '">' + secs(sp) + '</b></div>' +
+      '<div class="spacer"></div>' +
+      '<button class="btn btn-primary" data-act="chat">' + ic('brain', 16) + ' Ask Camplo</button>' +
       '<button class="iconbtn" data-act="notifs" aria-label="Notifications">' + ic('bell', 18) + (unread ? '<span class="dot-badge">' + unread + '</span>' : '') + '</button>' +
-      '<span class="avatar me" data-act="usermenu">' + avatarInner(D.me) + '</span>' +
-      '</div></header>';
+      '<span class="avatar me" style="' + (D.me.avatarUrl ? '' : hueStyle(D.me.id)) + '" data-act="usermenu" role="button" aria-label="Account">' + avatarInner(D.me) + '</span>' +
+      '</header>';
   }
 
-  function strip() {
+  /** Zone 2 — nav list, then theme/settings, then team circles. */
+  function navSide(sec) {
+    var counts = navCounts();
+    var team = D.team.slice(0, 5), extra = D.team.length - team.length;
+    var dark = isDark();
+    return '<nav class="z2" aria-label="Navigation"><div class="ws ell">' + esc(D.ws.name || 'Workspace') + '</div>' +
+      NAV.map(function (n) {
+        var c = counts[n[0]];
+        return '<a class="ni' + (sec === n[0] ? ' on' : '') + '" href="#/' + n[0] + '">' + ic(n[2], 16) + '<span class="ell">' + n[1] + '</span>' + (c && c[0] ? '<span class="cnt' + (c[1] ? ' r' : '') + '">' + c[0] + '</span>' : '') + '</a>';
+      }).join('') +
+      '<div class="foot"><div class="tools">' +
+      '<button class="gicon tip" data-tip="' + (dark ? 'Light theme' : 'Dark theme') + '" data-act="theme" aria-label="Toggle theme">' + ic(dark ? 'sun' : 'moon', 15) + '</button>' +
+      '<button class="gicon tip" data-tip="Settings" data-go="settings" aria-label="Settings">' + ic('gear', 15) + '</button></div>' +
+      '<div class="team">' + team.map(function (u) {
+        var here = u.lastActive && Date.now() - u.lastActive < 15 * MIN;
+        return '<span class="tm tip" data-tip="' + esc(u.name) + '" data-act="member" data-id="' + u.id + '" style="' + (u.avatarUrl ? '' : hueStyle(u.id)) + '">' + avatarInner(u) + '<i class="pres' + (here ? '' : ' away') + '"></i></span>';
+      }).join('') +
+      (extra > 0 || can('team.invite') ? '<span class="tm more tip" data-tip="' + (can('team.invite') ? 'Invite teammates' : extra + ' more') + '" ' + (can('team.invite') ? 'data-act="invite"' : 'data-go="settings/team"') + '>' + (extra > 0 ? '+' + extra : '+') + '</span>' : '') + '</div>' +
+      '</div></nav>';
+  }
+
+  function dockTab() {
     var od = D.live.overdueCount;
-    var unclaimed = D.leads.filter(function (l) { return !l.respondedAt && !l.assignee; }).length;
-    var offline = D.pages.filter(function (p) { return p.hook === 'offline' && p.status === 'ACTIVE'; }).length;
-    var today = D.leads.filter(function (l) { return Date.now() - l.arrived < DAY; }).length;
-    var over = D.campaigns.filter(function (c) { return c.cpl != null && c.cplThreshold != null && c.cpl > c.cplThreshold; })[0];
-    var tools = (D.ws.limits && true) ? D.pages.filter(function (p) { return p.status === 'ACTIVE'; }).length : 0;
-    return '<div class="strip">' +
-      '<div class="strip-item strip-live"><span class="dot g pulse-slow"></span> Watching ' + D.campaigns.filter(function (c) { return c.status !== 'COMPLETE'; }).length + ' campaigns · ' + tools + ' live pages</div>' +
-      '<div class="strip-item" data-go="sla"><span class="dot r ' + (od ? 'pulse-fast' : '') + '"></span><b>' + od + '</b> overdue</div>' +
-      '<div class="strip-item" data-go="leads?status=unassigned"><span class="dot o ' + (unclaimed ? 'pulse-orange' : '') + '"></span><b>' + unclaimed + '</b> unclaimed</div>' +
-      '<div class="strip-item" data-go="pages"><span class="dot ' + (offline ? 'r' : 'g') + '"></span><b>' + offline + '</b> webhook offline</div>' +
-      '<div class="strip-item" data-go="leads"><b>' + today + '</b> leads today</div>' +
-      (over ? '<div class="strip-item" data-go="campaigns/' + over.id + '/overview">' + esc(over.name) + ' CPL <b class="amber">' + money(over.cpl) + '</b></div>' : '') +
-      '<div class="strip-item strip-live">Plan: ' + cap(D.plan) + '</div>' +
-      '</div>';
+    return '<button class="dock-tab' + (S.pulse ? ' pulse' : '') + '" data-act="undock" aria-label="Show live panel">' + (od ? '<span class="d"></span>' : '') + 'Live' + (od ? ' · ' + od + ' overdue' : '') + '</button>';
   }
 
-  function dock() {
-    var light = document.documentElement.getAttribute('data-theme') === 'light';
-    return '<div class="dock">' +
-      '<button class="iconbtn tip" data-tip="Webhooks & API" data-go="settings/webhooks">' + ic('link', 17) + '</button>' +
-      '<button class="iconbtn tip" data-tip="' + (light ? 'Dark mode' : 'Light mode') + '" data-act="theme">' + ic(light ? 'moon' : 'sun', 17) + '</button>' +
-      '<button class="iconbtn tip" data-tip="Settings" data-go="settings">' + ic('gear', 17) + '</button></div>';
+  /** Zone 4 — Morning Brief → Overdue now → something specific to the screen. */
+  function liveRail(sec, p) {
+    var ctx = '';
+    if (sec === 'sla') ctx = responseCard();
+    else if (sec === 'pages') ctx = webhookCard();
+    else if (sec === 'campaigns' && p[1]) ctx = '';
+    else ctx = healthCard();
+    return '<div class="zhead"><span class="ts">Live</span><button class="btn btn-ghost btn-sm" data-act="dock">Dock ' + ic('dock', 13) + '</button></div>' +
+      morningBrief() + overdueCard() + ctx;
   }
 
+  function morningBrief() {
+    var b = D.live.brief;
+    var h = new Date().getHours(), greet = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+    var mine = b.mySpeedYesterday == null ? null : Math.round(b.mySpeedYesterday / 1000), mine30 = b.mySpeed30d == null ? null : Math.round(b.mySpeed30d / 1000);
+    var recent = D.insights.filter(function (i) { return Date.now() - i.t < 6 * HOUR && i.kind !== 'insufficient_evidence'; });
+    var w = planOk('growth') ? lazy('brief:text', '/intelligence/briefing') : null;
+    var written = w && !w.__error ? '<div class="small" style="margin-top:8px;color:var(--text-primary)">' + esc(w.briefing) + '</div>' + (w.nudge ? '<div class="ts" style="margin-top:6px">Start here: ' + esc(w.nudge) + '</div>' : '') : '';
+    return '<section class="mb"><div class="t-title-1">' + greet + ', ' + esc(D.me.name.split(' ')[0]) + '</div>' +
+      '<div class="ts">' + new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }) + ' · here is what changed</div>' + written +
+      '<div class="q">' +
+      '<div><div class="label">What happened yesterday</div><div class="qv">' + b.yesterday.received + '</div><div class="ts"><span class="green">' + b.yesterday.responded + ' responded</span> · <span class="' + (b.yesterday.slaBreaches ? 'red' : '') + '">' + b.yesterday.slaBreaches + ' breaches</span></div></div>' +
+      '<div><div class="label">Needs attention today</div><div class="qv' + (D.live.overdueCount ? ' red' : '') + '">' + D.live.overdueCount + '</div><div class="ts">overdue' + (b.priorityFlags ? ' · <span class="red">' + b.priorityFlags + ' flag' + (b.priorityFlags > 1 ? 's' : '') + '</span>' : '') + '</div></div>' +
+      '<div class="full"><div class="label">AI noticed recently</div>' + (recent.length ? '<ul>' + recent.slice(0, 2).map(function (i) { return '<li>' + esc(i.obs) + '</li>'; }).join('') + '</ul>' : '<div class="ts" style="margin-top:2px">Nothing new in the last 6 hours.</div>') + '</div>' +
+      '<div class="full"><div class="label">Your speed-to-lead yesterday</div><div class="qv">' + secs(mine) + '</div>' +
+      (mine != null && mine30 != null ? '<div class="ts"><span class="' + (mine <= mine30 ? 'green' : 'red') + '">' + secs(Math.abs(mine30 - mine)) + ' ' + (mine <= mine30 ? 'faster' : 'slower') + '</span> than your 30-day average</div>' : '<div class="ts">No responses from you yesterday.</div>') + '</div>' +
+      '</div></section>';
+  }
+
+  function overdueCard() {
+    var od = overdueLeads();
+    return '<section class="zcard"><div class="spread"><div class="h3">Overdue now</div><span class="cnt' + (od.length ? ' r' : '') + '">' + od.length + '</span></div>' +
+      (od.length ? od.slice(0, 6).map(function (l) {
+        return '<div class="zrow" data-go="leads/' + l.id + '"><div class="grow"><div class="nm ell">' + esc(l.name) + '</div><div class="ts ell">' + esc(l.campaignName || l.source || 'No campaign') + '</div></div><span class="ts red tnum" data-since="' + l.arrived + '"></span></div>';
+      }).join('') + (od.length > 6 ? '<a class="ts" href="#/leads?status=overdue" style="display:block;margin-top:8px">View all ' + od.length + '</a>' : '')
+        : '<div class="small" style="margin-top:6px">Nothing overdue.</div><div class="ts">Every lead has been answered inside your SLA.</div>') + '</section>';
+  }
+
+  function healthCard() {
+    var cs = D.campaigns.filter(function (c) { return c.status !== 'COMPLETE'; });
+    if (!cs.length) return '';
+    return '<section class="zcard"><div class="h3">Campaign health</div><div style="margin-top:6px">' + cs.map(function (c) {
+      var over = c.cpl != null && c.cplThreshold != null && c.cpl > c.cplThreshold;
+      var near = c.cpl != null && c.cplThreshold != null && !over && c.cpl > c.cplThreshold * 0.85;
+      var pct = c.cplThreshold ? Math.min(100, Math.round((c.cpl || 0) / c.cplThreshold * 100)) : c.health === 'CRITICAL' ? 100 : c.health === 'WATCH' ? 60 : 30;
+      var col = over || c.health === 'CRITICAL' ? 'var(--danger)' : near || c.health === 'WATCH' ? 'var(--warning)' : 'var(--positive)';
+      return '<div class="hrow" data-go="campaigns/' + c.id + '/overview" style="cursor:pointer;grid-template-columns:96px 1fr auto"><span class="ell">' + esc(c.name) + '</span><span class="track"><i style="width:' + pct + '%;background:' + col + '"></i></span><span class="ts tnum">' + (c.cpl != null ? money(c.cpl) : '—') + '</span></div>';
+    }).join('') + '</div></section>';
+  }
+
+  function responseCard() {
+    var sp = D.live.avgResponseTime == null ? null : Math.round(D.live.avgResponseTime / 1000);
+    return '<section class="zcard"><div class="h3">Response time</div><div class="metric ' + speedClass(sp) + '" style="margin-top:4px">' + secs(sp) + '</div><div class="ts">Workspace average · threshold ' + D.slaMinutes + 'm</div></section>';
+  }
+
+  function webhookCard() {
+    var ps = D.pages.filter(function (p) { return p.status === 'ACTIVE'; });
+    if (!ps.length) return '';
+    return '<section class="zcard"><div class="h3">Webhook health</div>' + ps.slice(0, 8).map(function (p) {
+      var cls = p.hook === 'offline' ? 'r' : p.hook === 'warning' ? 'a' : p.hook === 'never' ? 'm' : 'g';
+      return '<div class="zrow" data-act="page" data-id="' + p.id + '"><span class="dot ' + cls + '"></span><span class="grow small ell">' + esc(p.name) + '</span><span class="ts">' + (p.ping ? ago(p.ping) : 'never') + '</span></div>';
+    }).join('') + '</section>';
+  }
+
+  /** Empty state (§7): one body line, one caption line, optional action. No giant icons. */
   function empty(icon, h, p, action) {
-    return '<div class="empty">' + ic(icon, 48, 'stroke-width="1.4"') + '<div class="h">' + h + '</div>' + (p ? '<p>' + p + '</p>' : '') + (action || '') + '</div>';
+    return '<div class="empty"><div class="h">' + h + '</div>' + (p ? '<p>' + p + '</p>' : '') + (action || '') + '</div>';
   }
+
+  var HUES = ['#8E4EC6', '#0090FF', '#12A594', '#D6409F', '#AD7F58', '#5B5BD6'];
+  function hue(id) { var h = 0; id = id || ''; for (var i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0; return HUES[h % HUES.length]; }
+  function hueStyle(id) { var c = hue(id); return 'background:color-mix(in srgb,' + c + ' 20%,transparent);color:' + c; }
+  function isDark() { var t = document.documentElement.getAttribute('data-theme'); return t ? t === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches; }
 
   // ================================================================ insight + recommendation cards
   var ORDER = { red: 1, amber: 2, blue: 3, green: 4 };
@@ -400,65 +505,116 @@
     return '<div><button class="collapse-h' + (open ? ' open' : '') + '" data-act="collapse"><span class="label">' + label + '</span>' + ic('chev', 12) + '</button><div class="collapse-b' + (open ? ' open' : '') + '">' + body + '</div></div>';
   }
 
-  // ================================================================ Dashboard (Screen 1 + Morning Brief)
-  /** The written briefing (BRIEFING / ANOMALIES / URGENCY / NUDGE) from the briefing voice. */
-  function briefText() {
-    var w = lazy('brief:text', '/intelligence/briefing');
-    if (!w) return '<div class="brief-text"><div class="skel" style="height:14px;width:70%"></div></div>';
-    if (w.__error) return '';
-    var li = function (x) { return '<li>' + esc(x) + '</li>'; };
-    return '<div class="brief-text"><p>' + esc(w.briefing) + '</p>' +
-      (w.urgency.length || w.anomalies.length ? '<div class="brief-cols">' +
-        (w.urgency.length ? '<div><div class="label red">Urgent</div><ul>' + w.urgency.map(li).join('') + '</ul></div>' : '') +
-        (w.anomalies.length ? '<div><div class="label amber">Looks off</div><ul>' + w.anomalies.map(li).join('') + '</ul></div>' : '') + '</div>' : '') +
-      (w.nudge ? '<div class="brief-nudge">' + ic('target', 13) + ' <b>Start here:</b> ' + esc(w.nudge) + '</div>' : '') + '</div>';
+  // ================================================================ Home (new default entrance)
+  function statusLine() {
+    var od = D.live.overdueCount;
+    var unclaimed = D.leads.filter(function (l) { return !l.respondedAt && !l.assignee; }).length;
+    var offline = D.pages.filter(function (p) { return p.hook === 'offline' && p.status === 'ACTIVE'; }).length;
+    var live = D.pages.filter(function (p) { return p.status === 'ACTIVE'; }).length;
+    var active = D.campaigns.filter(function (c) { return c.status !== 'COMPLETE'; }).length;
+    var sep = '<span class="sep">·</span>';
+    return '<div class="statusline">Watching <b>' + active + '</b> campaigns' + sep + '<b>' + live + '</b> live pages' + sep +
+      '<a href="#/leads?status=overdue"><b class="' + (od ? 'r' : '') + '">' + od + '</b> overdue</a>' + sep +
+      '<a href="#/leads?status=unassigned"><b>' + unclaimed + '</b> unclaimed</a>' + sep +
+      '<a href="#/pages"><b class="' + (offline ? 'a' : '') + '">' + offline + '</b> webhook' + (offline === 1 ? '' : 's') + ' offline</a></div>';
   }
-  function dashboard() {
-    var od = overdueLeads(), b = D.live.brief;
-    var h = new Date().getHours(), greet = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
-    var mine = b.mySpeedYesterday == null ? null : Math.round(b.mySpeedYesterday / 1000), mine30 = b.mySpeed30d == null ? null : Math.round(b.mySpeed30d / 1000);
-    var overnight = D.insights.filter(function (i) { return Date.now() - i.t < 6 * HOUR && i.kind !== 'insufficient_evidence'; }).slice(0, 3);
-    var brief = S.briefDismissed || !planOk('growth') ? '' :
-      '<section class="glass brief">' +
-      '<button class="close brief-close" data-act="dismissBrief" aria-label="Dismiss brief">' + ic('x', 16) + '</button>' +
-      '<div class="row gap12"><div class="brain-ico">' + ic('brain', 18) + '</div><div><div class="h1" style="font-size:24px">' + greet + ', ' + esc(D.me.name.split(' ')[0]) + '</div>' +
-      '<div class="small">' + new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }) + ' · Camplo has been watching since you left — here is what changed.</div></div></div>' +
-      briefText() +
-      '<div class="brief-grid">' +
-      '<div><div class="label">What happened yesterday</div><div class="brief-stat"><b>' + b.yesterday.received + '</b><span class="small">leads received</span></div><div class="small" style="margin-top:6px"><span class="green">' + b.yesterday.responded + ' responded</span> · <span class="' + (b.yesterday.slaBreaches ? 'red' : 'green') + '">' + b.yesterday.slaBreaches + ' SLA breaches</span> · ' + b.yesterday.campaignsFlagged + ' campaigns flagged</div></div>' +
-      '<div><div class="label">Needs attention today</div><div class="brief-stat"><b class="' + (D.live.overdueCount ? 'red' : 'green') + '">' + D.live.overdueCount + '</b><span class="small">overdue leads</span></div>' +
-      (b.mostOverdue ? '<div class="small" style="margin-top:6px">Most urgent: <a href="#/leads/' + b.mostOverdue.id + '">' + esc(b.mostOverdue.name) + '</a> · <span class="red" data-since="' + ms(b.mostOverdue.receivedAt) + '"></span></div>' : '') +
-      (b.priorityFlags ? '<div class="small red" style="margin-top:4px">' + b.priorityFlags + ' Priority Flag' + (b.priorityFlags > 1 ? 's' : '') + ' active</div>' : '') + '</div>' +
-      '<div><div class="label">AI noticed recently</div>' + (overnight.length ? '<ul style="margin:8px 0 0;padding-left:16px;font-size:13px;color:var(--text-secondary);line-height:1.6">' + overnight.map(function (i) { return '<li>' + esc(i.obs) + '</li>'; }).join('') + '</ul>' : '<div class="small" style="margin-top:8px">Nothing new in the last 6 hours.</div>') + '</div>' +
-      '<div><div class="label">Your speed-to-lead (yesterday)</div><div class="brief-stat"><b class="' + speedClass(mine) + '">' + secs(mine) + '</b></div>' +
-      (mine != null && mine30 != null ? '<div class="small" style="margin-top:6px"><span class="' + (mine <= mine30 ? 'green' : 'red') + '">' + ic(mine <= mine30 ? 'arrowDown' : 'arrowUp', 12) + ' ' + secs(Math.abs(mine30 - mine)) + '</span> ' + (mine <= mine30 ? 'faster' : 'slower') + ' than your 30-day avg</div>' : '<div class="small" style="margin-top:6px">No responses from you yesterday.</div>') + '</div>' +
-      '</div></section>';
 
-    var ins = sortInsights(D.insights);
-    var offline = D.pages.filter(function (p) { return p.hook === 'offline' && p.status === 'ACTIVE'; });
-    var watch = D.pages.filter(function (p) { return p.watch72; });
-    var rules = (od.length ? '<div class="rule-strip red" data-go="leads?status=overdue">' + ic('clock', 15) + '<b>' + od.length + ' leads overdue</b> against your ' + D.slaMinutes + 'm threshold<span class="tag">Rule · live</span></div>' : '') +
-      offline.map(function (p) { return '<div class="rule-strip amber" data-go="pages">' + ic('link', 15) + '<b>' + esc(p.name) + '</b> webhook offline · last ping <span data-ago="' + p.ping + '"></span><span class="tag">Rule · live</span></div>'; }).join('') +
-      watch.map(function (p) { return '<div class="rule-strip amber" data-go="pages">' + ic('warn', 15) + '<b>72h watch:</b> ' + esc(p.name) + ' conversion dropped during its launch window<span class="tag">Rule · live</span></div>'; }).join('');
+  function kpi(label, value, delta, state, big, go) {
+    return '<div class="kpi' + (state ? ' ' + state : '') + '"' + (go ? ' data-go="' + go + '" style="cursor:pointer"' : '') + '><div class="kl">' + label + '</div><div class="kv2' + (big ? ' lg' : '') + '">' + value + '</div>' + (delta ? '<div class="kd">' + delta + '</div>' : '') + '</div>';
+  }
 
+  function homeKpis() {
+    var today = D.leads.filter(function (l) { return Date.now() - l.arrived < DAY; }).length;
+    var yday = D.live.brief.yesterday.received;
+    var od = D.live.overdueCount;
+    var sp = D.live.avgResponseTime == null ? null : Math.round(D.live.avgResponseTime / 1000);
+    var unclaimed = D.leads.filter(function (l) { return !l.respondedAt && !l.assignee; }).length;
+    var offline = D.pages.filter(function (p) { return p.hook === 'offline' && p.status === 'ACTIVE'; }).length;
+    var top = D.campaigns.filter(function (c) { return c.cpl != null && c.status !== 'COMPLETE'; }).sort(function (a, b) { return b.cpl - a.cpl; })[0];
+    var topOver = top && top.cplThreshold != null && top.cpl > top.cplThreshold;
+    return '<div class="kgrid">' +
+      kpi('Leads today', today, (today - yday >= 0 ? '+' : '') + (today - yday) + ' vs yesterday', '', true, 'leads') +
+      kpi('Overdue', '<span class="' + (od ? 'red' : '') + '">' + od + '</span>', 'threshold ' + D.slaMinutes + 'm', od ? 'danger' : '', true, 'leads?status=overdue') +
+      kpi('Avg response', secs(sp), 'workspace, last 30 days', '', true, 'sla') +
+      kpi('Unclaimed', unclaimed, 'in the shared inbox', '', true, 'leads?status=unassigned') +
+      kpi('Webhooks offline', offline, offline ? 'leads may be lost' : 'all receiving', offline ? 'warning' : '', true, 'pages') +
+      (top ? kpi('Highest CPL', money(top.cpl), esc(top.name) + (top.cplThreshold != null ? ' · limit ' + money(top.cplThreshold) : ''), topOver ? 'danger' : '', true, 'campaigns/' + top.id + '/overview') : '') +
+      '</div>';
+  }
+
+  /** Rule signals + AI insights, deduplicated: one ranked flag per campaign for priority flags, one per wording otherwise. */
+  function flagItems() {
+    var out = [];
+    var od = overdueLeads();
+    var odn = Math.max(D.live.overdueCount, od.length);
+    if (odn) out.push({ sev: 'r', title: odn + ' lead' + (odn > 1 ? 's' : '') + ' overdue', body: !od.length ? 'Threshold ' + D.slaMinutes + ' minutes.' : 'Longest waiting: ' + od[0].name + (od[0].campaignName ? ' (' + od[0].campaignName + ')' : '') + '. Threshold ' + D.slaMinutes + ' minutes.', tag: 'Rule · live', go: 'leads?status=overdue' });
+    D.pages.filter(function (p) { return p.hook === 'offline' && p.status === 'ACTIVE'; }).forEach(function (p) {
+      out.push({ sev: 'a', title: p.name + ' webhook offline', body: 'No submissions have reached Camplo since the last ping. New leads from this page may be lost.', tag: p.campName || 'Rule · live', t: p.ping, go: 'pages' });
+    });
+    D.pages.filter(function (p) { return p.watch72; }).forEach(function (p) {
+      out.push({ sev: 'a', title: '72-hour watch: ' + p.name, body: 'Conversion dropped during the launch window.', tag: p.campName || 'Early warning', go: 'pages' });
+    });
+    var seen = {};
+    sortInsights(D.insights).forEach(function (i) {
+      if (i.kind === 'insufficient_evidence') return;
+      var key = i.priority ? 'pf|' + (i.camp || i.tag || '') : (i.camp || '') + '|' + i.obs.toLowerCase().replace(/\d+/g, '#').replace(/\s+/g, ' ').slice(0, 48);
+      if (seen[key]) return; seen[key] = 1;
+      var c = camp(i.camp);
+      out.push({ sev: i.priority || i.type === 'red' ? 'r' : i.type === 'amber' ? 'a' : 'm', title: i.obs, body: i.ev, tag: c ? c.name : i.tag, campId: c && c.id, t: i.t, id: i.id, priority: i.priority });
+    });
+    return out;
+  }
+  function flagRow(f) {
+    return '<div class="flag"' + (f.go ? ' data-go="' + f.go + '" style="cursor:pointer"' : '') + '><span class="dot ' + f.sev + '"></span><div class="ft">' + esc(f.title) + '</div><span class="ts">' + (f.t ? '<span data-ago="' + f.t + '"></span>' : '') + '</span>' +
+      (f.body ? '<div class="fb">' + esc(f.body) + '</div>' : '') +
+      '<div class="fm">' + (f.priority ? '<span class="red">Priority flag</span>' : '') + (f.campId ? '<a class="chip" href="#/campaigns/' + f.campId + '/insights">' + esc(f.tag) + '</a>' : f.tag ? '<span class="chip">' + esc(f.tag) + '</span>' : '') +
+      (f.id ? '<button class="dismiss" style="margin-left:auto" data-act="dismissInsight" data-id="' + f.id + '">Dismiss</button><button class="dismiss" data-act="insight" data-id="' + f.id + '">Open</button>' : '') + '</div></div>';
+  }
+
+  /** Notes addressed to me — the deck (max 3 visible). */
+  function myDeck() {
+    var mine = D.teamNotes.filter(function (t) { return t.addressedToMe && !t.archived; });
+    if (!mine.length) return '<div class="card"><div class="t-body">No notes waiting for you.</div><div class="small">Notes teammates address to you land here first.</div></div>';
+    var cards = mine.slice(0, 3).map(function (t, i) {
+      var att = t.attachment ? '<span class="chip datt">' + ic('clip', 12) + ' <span class="mono">' + esc((t.attachment.type === 'lead' ? 'lead: ' : 'campaign: ') + (t.attachment.name || '')) + '</span></span>' : '';
+      var due = t.deadline && t.deadlineStatus === 'pending' ? '<span class="ts' + (ms(t.deadline) < Date.now() ? ' amber' : '') + '">Due ' + (ms(t.deadline) < Date.now() ? ago(ms(t.deadline)) : clock(ms(t.deadline))) + '</span>' : '';
+      return '<article class="dc' + (t.deadline && t.deadlineStatus === 'pending' ? ' dl' : '') + '" data-i="' + i + '" data-note="' + t.id + '">' +
+        '<div class="row">' + av(t.authorId, 28) + '<span class="t-body-em ell">' + esc(t.authorName) + '</span><span class="ts" style="margin-left:auto" data-ago="' + ms(t.createdAt) + '"></span></div>' +
+        '<div class="dbody">' + esc(t.content) + '</div>' + att +
+        '<div class="dacts">' + due + '<span class="grow"></span>' + (t.canAcknowledge ? '<button class="btn btn-accent btn-sm" data-act="ackTeamNote" data-id="' + t.id + '">Done</button>' : '') + '<button class="btn btn-ghost btn-sm" data-act="archiveNote" data-id="' + t.id + '">Archive</button></div></article>';
+    });
+    return '<div class="deck" style="--deckh:176px">' + cards.reverse().join('') + '</div>' +
+      (mine.length > 3 ? '<div style="text-align:center;margin-top:8px"><a class="chip" href="#/me">+' + (mine.length - 3) + ' more</a></div>' : '');
+  }
+
+  function home() {
+    var flags = flagItems();
+    var shown = S.allFlags ? flags : flags.slice(0, 7);
     var recs = D.recs.slice(0, 2);
-    var intel = '<section class="glass intel">' +
-      '<div class="spread"><div class="intel-head"><div class="brain-ico think">' + ic('brain', 18) + '</div><div><div class="h3">Camplo Intelligence</div><div class="watching" style="margin-top:2px">Watching your workplace</div></div></div>' +
-      '<div class="row"><button class="btn btn-ghost btn-sm" data-act="refreshInsights" ' + (S.refreshing ? 'disabled' : '') + '>' + (S.refreshing ? '<span class="spinner" style="border-color:rgba(255,255,255,.2);border-top-color:var(--text-primary)"></span>' : ic('refresh', 14)) + ' Refresh</button><button class="btn btn-ghost btn-sm" data-act="chat">' + ic('chat', 14) + ' Ask</button></div></div>' +
-      '<div class="feed">' + rules + (ins.length ? ins.map(function (i, x) { return insightCard(i, x); }).join('') : (rules ? '' : empty('brain', 'No insights yet.', 'Camplo will surface intelligence as your campaigns generate activity.'))) + '</div>' +
+    return '<div class="page"><div class="page-head"><div><h1 class="t-display">Home</h1><div class="small" style="margin-top:2px">What needs you across your campaigns, right now.</div></div>' +
+      '<button class="btn btn-ghost btn-sm" data-act="refreshInsights" ' + (S.refreshing ? 'disabled' : '') + '>' + (S.refreshing ? '<span class="spinner"></span>' : ic('refresh', 14)) + ' Refresh intelligence</button></div>' +
+      statusLine() + homeKpis() +
+      '<div class="cc" style="grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)">' +
+      '<section><div class="spread" style="margin-bottom:8px"><div class="h2">Priority flags</div><span class="cnt' + (flags.some(function (f) { return f.sev === 'r'; }) ? ' r' : '') + '">' + flags.length + '</span></div>' +
+      (flags.length ? '<div class="flags">' + shown.map(flagRow).join('') + '</div>' + (flags.length > shown.length ? '<button class="linkbtn" style="margin-top:8px" data-act="allFlags">Show all ' + flags.length + '</button>' : '')
+        : '<div class="card"><div class="t-body">Nothing needs your attention.</div><div class="small">No overdue leads, every webhook is receiving and campaigns look steady.</div></div>') + '</section>' +
+      '<section><div class="spread" style="margin-bottom:8px"><div class="h2">Notes addressed to you</div>' + (unreadMine() ? '<span class="cnt r">' + unreadMine() + '</span>' : '') + '</div>' + myDeck() + '</section></div>' +
       (recs.length ? '<div class="section-label"><span class="label">Recommendations</span></div><div class="feed" style="margin-top:0">' + recs.map(function (r, i) { return recCard(r, i); }).join('') + '</div>' : '') +
-      '</section>';
+      '</div>';
+  }
 
+  // ================================================================ Campaigns (a destination, not the front door)
+  function campaignsScreen() {
     var pinned = D.campaigns.filter(function (c) { return c.pinned; });
-    var recent = D.campaigns.filter(function (c) { return !c.pinned; });
-    var items_ = '<section>' +
-      '<div class="spread" style="margin-bottom:12px"><div class="h2">Campaigns</div><div class="row"><span class="ts">Pinned | ' + pinned.length + ' of 3</span>' + (can('campaigns.manage') ? '<button class="btn btn-ghost btn-sm" data-act="newCampaign">' + ic('plus', 14) + ' New Campaign</button>' : '') + '</div></div>' +
-      (D.campaigns.length ? '' : empty('target', 'No campaigns yet.', 'Create your first campaign to start monitoring.', can('campaigns.manage') ? '<button class="btn btn-primary" data-act="newCampaign">Create Campaign</button>' : '')) +
-      '<div class="col gap12">' + pinned.map(campaignCard).join('') + '</div>' +
-      (recent.length ? '<div class="section-label"><span class="label">Recent campaigns</span></div><div class="col gap12">' + recent.map(campaignCard).join('') + '</div>' : '') +
-      '<div class="card" style="margin-top:16px;padding:16px"><div class="spread"><div class="row"><div class="stack">' + D.team.slice(0, 6).map(function (u) { return av(u.id, 28); }).join('') + '</div><span class="small">' + D.team.length + ' on the team</span></div>' + (can('team.invite') ? '<button class="btn btn-ghost btn-sm" data-act="invite">+ Invite</button>' : '') + '</div></div>' +
-      '</section>';
-    return '<div class="page">' + brief + '<div class="cc">' + intel + items_ + '</div></div>';
+    var rest = D.campaigns.filter(function (c) { return !c.pinned; });
+    var grid = function (xs) { return '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px">' + xs.map(campaignCard).join('') + '</div>'; };
+    return '<div class="page"><div class="page-head"><div><h1 class="t-display">Campaigns</h1><div class="small" style="margin-top:2px">' + D.campaigns.filter(function (c) { return c.status !== 'COMPLETE'; }).length + ' active · pinned ' + pinned.length + ' of 3</div></div>' +
+      (can('campaigns.manage') ? '<button class="btn btn-primary" data-act="newCampaign">' + ic('plus', 14) + ' New campaign</button>' : '') + '</div>' +
+      statusLine() +
+      (D.campaigns.length ? '' : '<div class="card"><div class="t-body">No campaigns yet.</div><div class="small">Create your first campaign to start monitoring.</div></div>') +
+      (pinned.length ? '<div class="section-label"><span class="label">Pinned</span></div>' + grid(pinned) : '') +
+      (rest.length ? '<div class="section-label"><span class="label">' + (pinned.length ? 'All other campaigns' : 'All campaigns') + '</span></div>' + grid(rest) : '') +
+      '</div>';
   }
 
   function campaignCard(c) {
@@ -480,7 +636,7 @@
     if (q && q.get('campaign_id')) S.leadFilter.campaign = q.get('campaign_id');
     var e = D.leadsEnv;
     return '<div class="page">' +
-      '<div class="page-head"><div><h1 class="h1">Lead Inbox</h1><div class="watching">' + ic('brain', 14) + ' Watching your Lead Inbox</div></div></div>' +
+      '<div class="page-head"><div><h1 class="h1">Lead inbox</h1><div class="watching">' + ic('brain', 14) + ' Watching your Lead Inbox</div></div></div>' +
       '<div class="kpis">' +
       '<div class="kpi"><div class="label">Total leads</div><div class="display">' + e.total + '</div><div class="kpi-sub">All time · avg response ' + secs(e.avg_response_time_seconds) + '</div></div>' +
       '<div class="kpi"><div class="label">Responded</div><div class="display green">' + e.responded + '</div><div class="kpi-sub">' + (e.total ? Math.round(e.responded / e.total * 100) : 0) + '% acknowledgment rate</div></div>' +
@@ -515,7 +671,7 @@
   function leadTable(list, hideCampaign, hasMore) {
     if (!list.length) {
       return '<div class="table-wrap">' + (D.leadsEnv.total ? empty('search', 'No leads match these filters.', '', '<button class="btn btn-ghost" data-act="clearFilters">Clear filters</button>')
-        : empty('inbox', 'No leads yet.', 'Leads will appear when your pages receive submissions.', '<a class="btn btn-ghost" href="#/pages">Go to Pages</a>')) + '</div>';
+        : empty('inbox', 'No leads yet.', 'Leads will appear when your pages receive submissions.', '<a class="btn btn-ghost" href="#/pages">Go to pages</a>')) + '</div>';
     }
     return '<div class="table-wrap"><table><thead><tr><th>Lead</th>' + (hideCampaign ? '' : '<th>Campaign</th>') + '<th>Assignee</th><th>Seen</th><th>Status</th><th style="width:80px">Lifecycle</th></tr></thead><tbody>' +
       list.map(function (l) { return leadRow(l, hideCampaign); }).join('') + '</tbody></table>' +
@@ -532,26 +688,26 @@
     else status = '<span class="amber" style="font-weight:500">Pending</span> <span class="ts" data-since="' + l.arrived + '"></span>';
     var pulse = open && (!l.assignee || l.assignee === D.me.id);
     return '<tr class="' + (od ? 'breached' : '') + '" data-go="leads/' + l.id + '">' +
-      '<td><div class="lead-cell"><span class="dot-slot">' + (pulse ? '<span class="dot dot6 o pulse-orange"></span>' : '') + '</span><div><div class="nm">' + esc(l.name) + (l.vip ? ' <span class="chip" style="height:18px;font-size:10px;color:var(--status-amber)">VIP</span>' : '') + '</div><div class="mono" style="color:var(--text-muted)">' + l.displayId + '</div></div></div></td>' +
+      '<td><div class="lead-cell"><span class="dot-slot">' + (pulse ? '<span class="dot dot6 o pulse-orange"></span>' : '') + '</span><div><div class="nm">' + esc(l.name) + (l.vip ? ' <span class="chip" style="color:var(--warning)">VIP</span>' : '') + '</div><div class="mono" style="color:var(--text-muted)">' + l.displayId + '</div></div></div></td>' +
       (hideCampaign ? '' : '<td class="sec">' + esc(l.campaignName || '—') + '</td>') +
       '<td>' + assignee + (isOwner() && open ? ' <button class="linkbtn" style="font-size:12px;margin-left:6px" data-act="assignPicker" data-id="' + l.id + '">' + (l.assignee ? 'Reassign' : 'Assign') + '</button>' : '') + '</td>' +
       '<td class="ts" data-ago="' + l.arrived + '"></td>' +
       '<td>' + status + '</td>' +
       '<td><button class="lc-btn tip ' + (l.external ? 'ext' : '') + '" data-tip="View Lifecycle" data-act="lifecycle" data-id="' + l.id + '">' + lifeIcon() + '</button></td></tr>';
   }
-  function respondBtn(l) { return '<button class="btn btn-primary btn-sm" data-act="respond" data-id="' + l.id + '">Respond</button>'; }
+  function respondBtn(l) { return '<button class="btn btn-accent btn-sm" data-act="respond" data-id="' + l.id + '">Respond</button>'; }
 
   // ================================================================ Campaign detail (Screens 3–10)
   function campaignDetail(id, tab) {
     var c = camp(id);
-    if (!c) return '<div class="page">' + empty('target', 'Campaign not found.', '', '<a class="btn btn-ghost" href="#/dashboard">Back</a>') + '</div>';
-    var tabs = [['overview', 'Overview'], ['leads', 'Leads'], ['pages', 'Pages'], ['insights', 'Insights'], ['forms', 'Forms', 1], ['notes', 'Notes'], ['meeting', 'Meeting Notes'], ['logs', 'Logs'], ['sla', 'SLA']];
+    if (!c) return '<div class="page">' + empty('target', 'Campaign not found.', '', '<a class="btn btn-ghost" href="#/home">Back</a>') + '</div>';
+    var tabs = [['overview', 'Overview'], ['leads', 'Leads'], ['pages', 'Pages'], ['insights', 'Insights'], ['forms', 'Forms', 1], ['notes', 'Notes'], ['meeting', 'Meeting notes'], ['logs', 'Logs'], ['sla', 'SLA']];
     if (c.status === 'COMPLETE' && planOk('watchtower')) tabs.push(['retrospective', 'Retrospective']);
     var head = '<div class="camp-head">' +
-      '<div class="crumb"><a href="#/dashboard">' + ic('back', 13) + ' Campaign</a> / ' + esc(user(c.owner).name) + ' <span class="mono" style="color:var(--text-muted);margin-left:8px">camp_' + c.id.slice(0, 8) + '</span></div>' +
+      '<div class="crumb"><a href="#/home">' + ic('back', 13) + ' Campaign</a> / ' + esc(user(c.owner).name) + ' <span class="mono" style="color:var(--text-muted);margin-left:8px">camp_' + c.id.slice(0, 8) + '</span></div>' +
       '<div class="spread wrap" style="margin-top:14px"><div class="row gap12 editable"><h1 class="h1" id="campName">' + esc(c.name) + '</h1>' + (can('campaigns.manage') ? '<button class="close pen" data-act="renameCampaign" data-id="' + c.id + '" aria-label="Edit name">' + ic('pen', 14) + '</button>' : '') + '</div>' +
       '<div class="row">' + (planOk('growth') ? (can('campaigns.share') ? '<button class="btn btn-ghost" data-act="share" data-id="' + c.id + '">' + ic('share', 14) + ' Share with client</button>' : '') : planChip('growth')) +
-      (c.status !== 'COMPLETE' && can('campaigns.manage') ? '<button class="btn btn-ghost" data-act="pauseCampaign" data-id="' + c.id + '" data-v="' + (c.status === 'PAUSED' ? 'active' : 'paused') + '">' + (c.status === 'PAUSED' ? 'Resume' : 'Pause') + '</button><button class="btn btn-ghost" data-act="markComplete" data-id="' + c.id + '">Mark Campaign Complete</button>' : '') + '</div></div>' +
+      (c.status !== 'COMPLETE' && can('campaigns.manage') ? '<button class="btn btn-ghost" data-act="pauseCampaign" data-id="' + c.id + '" data-v="' + (c.status === 'PAUSED' ? 'active' : 'paused') + '">' + (c.status === 'PAUSED' ? 'Resume' : 'Pause') + '</button><button class="btn btn-ghost" data-act="markComplete" data-id="' + c.id + '">Mark campaign complete</button>' : '') + '</div></div>' +
       '<div class="camp-meta">' + statusBadge2(c) + '<span class="sep"></span>' +
       '<span>Speed-to-lead <b class="' + speedClass(c.avgResp) + '">' + secs(c.avgResp) + '</b></span>' + (c.cpl != null ? '<span class="sep"></span><span>CPL <b class="' + (c.cplThreshold != null && c.cpl > c.cplThreshold ? 'amber' : '') + '">' + money(c.cpl) + '</b></span>' : '') +
       '<span class="sep"></span><span>Started ' + fmtDate(c.start) + '</span><span class="sep"></span><span class="row">' + av(c.owner, 20) + esc(user(c.owner).name) + '</span><span class="sep"></span><span>' + (c.end ? 'Completed ' + fmtDate(c.end) : 'Day ' + c.days) + '</span></div>' +
@@ -666,7 +822,7 @@
     var items = rows.length ? rows.map(noteItem).join('') : empty('note', 'No notes yet. Be the first to add one.', '');
     return '<div style="margin-top:12px">' + items + '</div>' +
       '<div class="note-compose"><textarea class="input" rows="2" id="noteInput" placeholder="Add a note... Notes cannot be deleted once posted."></textarea>' +
-      '<div class="spread"><span class="ts">⌘/Ctrl + Enter to post</span><button class="btn btn-primary" id="postNote" data-act="postNote" data-type="' + type + '" data-entity="' + entityId + '" data-key="' + key + '" disabled>Post Note</button></div></div>';
+      '<div class="spread"><span class="ts">⌘/Ctrl + Enter to post</span><button class="btn btn-accent" id="postNote" data-act="postNote" data-type="' + type + '" data-entity="' + entityId + '" data-key="' + key + '" disabled>Post note</button></div></div>';
   }
   function noteItem(n) {
     var who = av(n.authorId);
@@ -688,7 +844,7 @@
     var v = lazy('camp:meeting:' + c.id, '/campaigns/' + c.id + '/meeting-notes?limit=100', list);
     if (!v) return skel(2);
     if (v.__error) return errBox(v);
-    return '<div style="max-width:760px"><div class="spread"><div><div class="h2">Meeting Notes</div><div class="small italic" style="color:var(--text-muted)">Record what was agreed in client and team meetings. Notes are permanent and editable for 2 hours after posting.</div></div></div>' +
+    return '<div style="max-width:760px"><div class="spread"><div><div class="h2">Meeting notes</div><div class="small italic" style="color:var(--text-muted)">Record what was agreed in client and team meetings. Notes are permanent and editable for 2 hours after posting.</div></div></div>' +
       '<div style="margin-top:12px">' + (v.length ? v.map(function (n) { return noteItem(Object.assign({ kind: 'note' }, n)); }).join('') : empty('note', 'No meeting notes yet.', '')) + '</div>' +
       '<div class="card" style="margin-top:16px"><div class="h3">Add manually</div><div class="form-grid" style="margin-top:12px"><div class="field"><label>Title (optional)</label><input class="input" id="mnTitle" /></div><div class="field"><label>Meeting date</label><input class="input" type="datetime-local" id="mnDate" /></div></div>' +
       '<textarea class="input" id="mnBody" style="margin-top:12px" placeholder="What was agreed? Notes cannot be deleted once posted."></textarea><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn btn-primary" data-act="postMeeting" data-id="' + c.id + '">Save</button></div></div></div>';
@@ -699,7 +855,7 @@
     var range = S.logRange || {};
     var key = 'camp:logs:' + c.id + ':' + (range.from || '') + ':' + (range.to || '');
     var v = lazy(key, '/campaigns/' + c.id + '/logs' + (range.from ? '?from=' + range.from + (range.to ? '&to=' + range.to : '') + '&limit=100' : '?limit=100'));
-    var head = '<div class="spread wrap"><div class="h2">Activity Log</div><div class="row"><input class="input" type="date" id="logFrom" value="' + (range.from || '') + '" style="width:160px"><span class="ts">to</span><input class="input" type="date" id="logTo" value="' + (range.to || '') + '" style="width:160px"><button class="btn btn-ghost btn-sm" data-act="logRange" data-id="' + c.id + '">Apply</button>' + (range.from ? '<button class="linkbtn" data-act="logClear">Clear</button>' : '') + '</div></div>';
+    var head = '<div class="spread wrap"><div class="h2">Activity log</div><div class="row"><input class="input" type="date" id="logFrom" value="' + (range.from || '') + '" style="width:160px"><span class="ts">to</span><input class="input" type="date" id="logTo" value="' + (range.to || '') + '" style="width:160px"><button class="btn btn-ghost btn-sm" data-act="logRange" data-id="' + c.id + '">Apply</button>' + (range.from ? '<button class="linkbtn" data-act="logClear">Clear</button>' : '') + '</div></div>';
     if (!v) return head + skel(4);
     if (v.__error) return head + errBox(v);
     if (!v.data.length) return head + empty('clock', range.from ? 'No activity in this period.' : 'No activity recorded yet.', range.from ? '' : 'Events will appear as your team works.');
@@ -721,7 +877,7 @@
       return '<div class="card"><div class="row gap12"><div class="brain-ico think">' + ic('brain', 18) + '</div><div><div class="h3">Generating your retrospective…</div><div class="small">This usually takes a few seconds.</div></div></div>' + skel(3) + '</div>';
     }
     var r = st;
-    return '<div style="max-width:960px"><div class="spread wrap"><div><h1 class="h1">Campaign Retrospective</h1><div class="small italic" style="color:var(--text-muted);margin-top:4px">Generated automatically when campaign was marked complete</div></div>' +
+    return '<div style="max-width:960px"><div class="spread wrap"><div><h1 class="h1">Campaign retrospective</h1><div class="small italic" style="color:var(--text-muted);margin-top:4px">Generated automatically when campaign was marked complete</div></div>' +
       '<a class="btn btn-primary" href="/api/campaigns/' + c.id + '/retrospective/pdf" download>' + ic('download', 15) + ' Download PDF</a></div>' +
       '<div class="glass" style="padding:32px;margin-top:24px;cursor:default">' +
       '<div class="spread"><div><div class="h2">' + esc(r.campaignName) + '</div><div class="small">' + fmtDate(r.startDate) + ' – ' + fmtDate(r.endDate) + ' · ' + r.daysActive + ' days active</div></div><span class="badge b-blue">Complete</span></div>' +
@@ -758,31 +914,31 @@
   function dossier(leadId) {
     var l = lazy('lead:' + leadId, '/leads/' + leadId, mapLead);
     if (!l) return '<div class="page">' + skel(6) + '</div>';
-    if (l.__error) return '<div class="page">' + empty('inbox', 'Lead not found.', '', '<a class="btn btn-ghost" href="#/leads">Back to Lead Inbox</a>') + '</div>';
+    if (l.__error) return '<div class="page">' + empty('inbox', 'Lead not found.', '', '<a class="btn btn-ghost" href="#/leads">Back to lead inbox</a>') + '</div>';
     var c = camp(l.campaign);
     var thr = l.thr * 60;
     var breaching = !l.respondedAt && isOverdue(l);
     var anchor = l.assignedAt;
     var head = '<a class="crumb" href="#/leads">' + ic('back', 13) + ' Back to Lead Inbox</a>' +
-      '<div class="spread wrap" style="margin-top:16px"><h1 class="h1">Lead Dossier</h1>' +
-      (l.respondedAt ? '<span class="badge b-green xl">Responded</span>' : l.canRespond ? '<button class="btn btn-primary" data-act="respond" data-id="' + l.id + '" data-big="1">' + ic('check', 15) + ' Mark as Responded</button>' : '<span class="small">Assigned to ' + esc(l.assigneeName) + '</span>') + '</div>' +
+      '<div class="spread wrap" style="margin-top:16px"><h1 class="h1">Lead dossier</h1>' +
+      (l.respondedAt ? '<span class="badge b-green xl">Responded</span>' : l.canRespond ? '<button class="btn btn-accent" data-act="respond" data-id="' + l.id + '" data-big="1">' + ic('check', 15) + ' Mark as responded</button>' : '<span class="small">Assigned to ' + esc(l.assigneeName) + '</span>') + '</div>' +
       (l.respondedAt ? '<div class="small" style="margin-top:8px">Responded by ' + esc(l.respondedByName) + ' at ' + new Date(l.respondedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + '</div>' : '<div style="margin-top:12px"><span class="badge b-red xl b-bold">Not responded</span></div>') +
       '<div class="dossier-name">' + esc(l.name) + (l.vip ? ' <span class="chip" style="vertical-align:middle;color:var(--status-amber)">VIP</span>' : '') + '</div>' +
       '<div class="sec">' + esc(l.email || '—') + ' · ' + esc(l.phone || '—') + '</div>' +
       '<div class="sla-card ' + (breaching ? 'breaching' : '') + '">' +
       '<div><div class="label">Customer waiting</div><div class="timer big" data-since="' + l.arrived + '" data-stop="' + (l.respondedAt || '') + '" data-thr="' + thr + '"></div><div class="ts">Since arrival · ' + clock(l.arrived) + ' · threshold ' + l.thr + 'm</div></div>' +
       '<div class="vr"></div>' +
-      '<div><div class="label">Response time <span style="text-transform:none;letter-spacing:0;font-size:11px">· ' + (l.path === 'A' ? 'from claim' : l.path ? 'from assignment' : 'not yet claimed') + '</span></div>' +
+      '<div><div class="label">Response time <span style="text-transform:none;letter-spacing:0;font-size:12px">· ' + (l.path === 'A' ? 'from claim' : l.path ? 'from assignment' : 'not yet claimed') + '</span></div>' +
       (anchor ? '<div class="timer big" data-since="' + anchor + '" data-stop="' + (l.respondedAt || '') + '" data-thr="' + thr + '"></div>' : '<div class="timer big muted">—</div>') +
       '<div class="ts">' + (l.respondedAt ? 'Stopped at ' + clock(l.respondedAt) : l.assignee ? 'Owned by ' + esc(l.assigneeName) : 'Open to all team members') + '</div></div></div>';
 
     var u = l.utm;
     var attr = '<section class="dsec"><div class="h2">Attribution</div><dl class="kv">' +
-      '<dt>Source Page</dt><dd>' + (l.page ? (l.deploymentDeleted ? esc(l.page) + ' <span class="chip">Page deleted</span>' : '<a href="#/pages">' + esc(l.page) + '</a>') : '—') + '</dd>' +
+      '<dt>Source page</dt><dd>' + (l.page ? (l.deploymentDeleted ? esc(l.page) + ' <span class="chip">Page deleted</span>' : '<a href="#/pages">' + esc(l.page) + '</a>') : '—') + '</dd>' +
       '<dt>Campaign</dt><dd>' + (c ? '<a href="#/campaigns/' + c.id + '/overview">' + esc(c.name) + '</a>' : '—') + '</dd>' +
-      '<dt>Source System</dt><dd>' + esc(l.source) + '</dd>' +
-      '<dt>Source Identifier</dt><dd class="mono">' + esc(l.sourceId || '—') + '</dd>' +
-      '<dt>Received At</dt><dd>' + new Date(l.arrived).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) + '</dd>' +
+      '<dt>Source system</dt><dd>' + esc(l.source) + '</dd>' +
+      '<dt>Source identifier</dt><dd class="mono">' + esc(l.sourceId || '—') + '</dd>' +
+      '<dt>Received at</dt><dd>' + new Date(l.arrived).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) + '</dd>' +
       (u ? ['source', 'medium', 'campaign', 'content', 'term'].filter(function (k) { return u[k]; }).map(function (k) { return '<dt>UTM ' + cap(k) + '</dt><dd class="mono">' + esc(u[k]) + '</dd>'; }).join('') : '') +
       '</dl>' + (l.utmLocked ? '<div class="row" style="margin-top:12px"><span class="small">UTM capture and attribution</span>' + planChip('growth') + '</div>' : u ? '' : '<div class="small muted" style="margin-top:12px;color:var(--text-muted)">No UTM data captured for this lead.</div>') + '</section>';
 
@@ -818,18 +974,19 @@
 
   // ================================================================ Pages (Screen 11)
   function hookIndicator(p) {
-    var m = { healthy: ['g', '', 'Live · Last ping <span data-ago="' + p.ping + '"></span>'], warning: ['a', 'pulse-slow', 'Quiet · last ping <span data-ago="' + p.ping + '"></span>'], offline: ['r', 'pulse-fast', 'Offline · Last ping <span data-ago="' + p.ping + '"></span>'], never: ['m', '', 'Not connected'] }[p.hook];
-    return '<span class="row" style="gap:8px"><span class="dot ' + m[0] + ' ' + m[1] + '"></span><span style="font-size:12px;color:var(--text-secondary)">' + m[2] + '</span></span>';
+    var m = { healthy: ['g', 'Receiving'], warning: ['a', 'Quiet'], offline: ['a', 'Offline'], never: ['m', 'Not connected'] }[p.hook] || ['m', '—'];
+    return '<div class="row" style="gap:6px;white-space:nowrap"><span class="dot ' + m[0] + '"></span><span class="small" style="color:var(--text-primary)">' + m[1] + '</span></div>' + (p.ping ? '<div class="ts" style="white-space:nowrap" data-ago="' + p.ping + '"></div>' : '');
   }
   function pagesTable(list, hideCampaign) {
-    if (!list.length) return empty('file', 'No pages hosted yet.', 'Upload your first campaign page to get started.', can('pages.manage') ? '<button class="btn btn-primary" data-act="upload">Upload Page</button>' : '');
-    return list.filter(function (p) { return p.watch72; }).map(function (p) { return '<div class="banner amber" style="margin-bottom:12px"><span class="chip" style="color:var(--status-amber)">72h Watch</span><b>' + esc(p.name) + '</b> — conversion dropped during the early monitoring window. Review page and traffic quality before spending more budget.</div>'; }).join('') +
-      '<div class="table-wrap"><table><thead><tr><th>Page name</th>' + (hideCampaign ? '' : '<th>Campaign</th>') + '<th>Status</th><th>Webhook</th><th>Visits (7d)</th><th>Leads (7d)</th><th>Conversion</th>' + (can('pages.manage') ? '<th style="text-align:right">Actions</th>' : '') + '</tr></thead><tbody>' +
+    if (!list.length) return empty('file', 'No pages hosted yet.', 'Upload your first campaign page to get started.', can('pages.manage') ? '<button class="btn btn-primary" data-act="upload">Upload page</button>' : '');
+    return '<div class="table-wrap"><table><thead><tr><th>Page name</th>' + (hideCampaign ? '' : '<th>Campaign</th>') + '<th>Status</th><th>Webhook</th><th>Visits (7d)</th><th>Leads (7d)</th><th>Conversion</th>' + (can('pages.manage') ? '<th style="text-align:right">Actions</th>' : '') + '</tr></thead><tbody>' +
       list.map(function (p) {
-        var st = { ACTIVE: 'b-green', PAUSED: 'b-amber', ARCHIVED: 'b-grey' }[p.status];
-        return '<tr data-act="pageDrawer" data-id="' + p.id + '"><td><div class="nm" style="font-weight:600">' + esc(p.name) + (p.vip ? ' <span class="chip" style="height:18px;font-size:10px;color:var(--status-amber)">VIP</span>' : '') + '</div><div class="mono host" style="color:var(--text-muted)" title="' + esc(p.host) + '">' + esc(p.host) + '</div></td>' +
-          (hideCampaign ? '' : '<td class="sec">' + esc(p.campName || '—') + '</td>') + '<td><span class="badge ' + st + '">' + p.status + '</span></td><td>' + hookIndicator(p) + '</td><td>' + p.visits.toLocaleString() + '</td><td>' + p.leads + '</td>' +
-          '<td class="' + (p.conv == null ? 'muted' : p.above ? 'green' : 'red') + '" style="font-weight:600">' + (p.conv == null ? '—' : (p.conv * 100).toFixed(1) + '%') + '</td>' +
+        var off = p.status === 'ACTIVE' && p.hook === 'offline';
+        var st = off ? ['a', 'Offline'] : { ACTIVE: ['g', 'Live'], PAUSED: ['m', 'Paused'], ARCHIVED: ['m', 'Archived'] }[p.status] || ['m', sc(p.status)];
+        var pct = p.conv == null ? 0 : Math.min(100, Math.round(p.conv * 100 / Math.max(0.01, (D.accAvg || 0.01) * 2) * 100) / 100);
+        return '<tr class="' + (off ? 'warn' : '') + '" data-act="pageDrawer" data-id="' + p.id + '"><td><div class="nm" style="font-weight:600">' + esc(p.name) + (p.vip ? ' <span class="chip" style="color:var(--warning)">VIP</span>' : '') + '</div><div class="mono host" style="color:var(--text-muted)" title="' + esc(p.host) + '">' + esc(p.host) + '</div></td>' +
+          (hideCampaign ? '' : '<td class="sec">' + esc(p.campName || '—') + '</td>') + '<td><span class="row" style="gap:6px"><span class="dot ' + st[0] + '"></span>' + st[1] + '</span>' + (p.watch72 ? '<div class="ts amber">72-hour watch</div>' : '') + '</td><td>' + hookIndicator(p) + '</td><td>' + p.visits.toLocaleString() + '</td><td>' + p.leads + '</td>' +
+          '<td>' + (p.conv == null ? '<span class="muted">—</span>' : '<div class="row" style="gap:8px"><span class="track" style="width:56px"><i style="width:' + Math.min(100, Math.round(p.conv * 1000)) + '%;background:' + (p.above ? 'var(--positive)' : 'var(--danger)') + '"></i></span><span class="tnum">' + (p.conv * 100).toFixed(1) + '%</span></div>') + '</td>' +
           (can('pages.manage') ? '<td style="text-align:right"><div class="row" style="justify-content:flex-end"><button class="btn btn-ghost btn-sm" data-act="redeploy" data-id="' + p.id + '" title="Upload new version">' + ic('upload', 13) + '</button><button class="btn btn-ghost btn-sm" data-act="serving" data-id="' + p.id + '" data-v="' + (p.status === 'ACTIVE' ? 'pause' : 'unpause') + '">' + (p.status === 'ACTIVE' ? 'Pause' : p.status === 'ARCHIVED' ? 'Restore' : 'Unpause') + '</button><button class="btn btn-ghost btn-sm" data-act="pageMenu" data-id="' + p.id + '">' + ic('more', 14) + '</button></div></td>' : '') + '</tr>';
       }).join('') + '</tbody></table></div>';
   }
@@ -851,7 +1008,7 @@
     var max = a && !a.__error ? Math.max.apply(null, a.daily.map(function (d) { return d.visits; }).concat([1])) : 1;
     return drawer('w520', '<div><div class="h2">' + esc(p.name) + '</div><div class="row wrap" style="margin-top:6px"><span class="badge ' + ({ ACTIVE: 'b-green', PAUSED: 'b-amber', ARCHIVED: 'b-grey' }[p.status]) + '">' + p.status + '</span><span class="mono">' + esc(p.host) + '</span><a href="' + esc(p.url) + '" target="_blank" rel="noopener">Open page ↗</a></div></div>',
       '<div class="label">Traffic · 7 days</div>' + (a && !a.__error ? '<div class="bars" style="height:120px">' + a.daily.map(function (d) { return '<div class="bar" title="' + d.visits + ' visits · ' + d.leads + ' leads"><i style="height:' + Math.max(2, Math.round(d.visits / max * 100)) + '%;background:var(--accent-blue)"></i><span>' + new Date(d.date + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'narrow', timeZone: 'UTC' }) + '</span></div>'; }).join('') + '</div>' : skel(1)) +
-      '<div class="card" style="margin-top:24px"><div class="spread"><div><div class="label">Webhook health</div><div style="margin-top:8px">' + hookIndicator(p) + '</div></div><button class="btn btn-ghost btn-sm" data-act="testHook" data-id="' + p.id + '">Test Webhook</button></div>' +
+      '<div class="card" style="margin-top:24px"><div class="spread"><div><div class="label">Webhook health</div><div style="margin-top:8px">' + hookIndicator(p) + '</div></div><button class="btn btn-ghost btn-sm" data-act="testHook" data-id="' + p.id + '">Test webhook</button></div>' +
       '<div class="label" style="margin-top:14px">Webhook URL</div><div class="row"><span class="mono grow" style="word-break:break-all">' + esc(p.webhookUrl) + '</span><button class="close" data-act="copy" data-v="' + esc(p.webhookUrl) + '">' + ic('copy', 14) + '</button></div>' +
       (p.secret ? '<div class="label" style="margin-top:10px">Signing secret (HMAC-SHA256 → X-Camplo-Signature: sha256=…)</div><div class="input-wrap"><input class="input mono" type="password" readonly value="' + esc(p.secret) + '" id="pgsecret" style="font-size:12px"/><span class="acts"><button data-act="eye" data-for="pgsecret">' + ic('eye', 14) + '</button><button data-act="copy" data-v="' + esc(p.secret) + '">' + ic('copy', 14) + '</button></span></div>' : '') + '</div>' +
       '<div class="label" style="margin:24px 0 8px">Leads from this page</div>' + (!ls ? skel(2) : ls.__error ? errBox(ls) : ls.length ? ls.map(function (l) { return '<div class="list-row" data-go="leads/' + l.id + '" style="cursor:pointer"><span class="grow"><b>' + esc(l.name) + '</b> <span class="mono" style="color:var(--text-muted)">' + l.displayId + '</span></span>' + (l.respondedAt ? '<span class="green">Responded</span>' : '<span class="red" data-since="' + l.arrived + '"></span>') + '</div>'; }).join('') : '<div class="small">No leads from this page yet.</div>') +
@@ -864,17 +1021,26 @@
 
   // ================================================================ SLA (Screen 12)
   function overdueRow(l) {
-    return '<div class="list-row"><div class="grow"><a href="#/leads/' + l.id + '" style="color:var(--text-primary);font-weight:600">' + esc(l.name) + '</a>' + (l.vip ? ' <span class="chip" style="height:18px;font-size:10px;color:var(--status-amber)">VIP</span>' : '') + '<div class="ts">' + esc(l.pageName || 'webhook') + ' · ' + esc(l.campaignName || '—') + '</div></div><span class="overdue-t breach" style="font-size:15px" data-since="' + ms(l.receivedAt) + '"></span><span class="row" style="width:140px">' + (l.assigneeId ? av(l.assigneeId, 24) + esc((l.assigneeName || '').split(' ')[0]) : '<span class="muted">Unassigned</span>') + '</span>' + (canManage() ? '<button class="btn btn-primary btn-sm" data-act="notify" data-id="' + l.id + '">Notify Now</button>' : '') + '</div>';
+    return '<div class="zrow" style="cursor:default"><div class="grow"><div class="row"><a class="nm ell" href="#/leads/' + l.id + '" style="color:var(--text-primary)">' + esc(l.name) + '</a>' + (l.vip ? '<span class="chip" style="color:var(--warning)">VIP</span>' : '') + '</div><div class="ts ell">' + esc(l.pageName || 'webhook') + ' · ' + esc(l.campaignName || '—') + '</div></div>' +
+      '<span class="ts red tnum" data-since="' + ms(l.receivedAt) + '"></span>' + (l.assigneeId ? av(l.assigneeId, 24) : '<span class="ts">Unassigned</span>') + (canManage() ? '<button class="btn btn-accent btn-sm" data-act="notify" data-id="' + l.id + '">Notify now</button>' : '') + '</div>';
   }
+
   function slaScreen() {
-    var tabs = '<nav class="settings-tabs"><button class="subtab ' + (S.slaTab === 'live' ? 'active' : '') + '" data-act="slaTab" data-v="live">Live Status</button>' + (can('sla.manage') ? '<a class="subtab" href="#/settings/sla">Configuration ' + ic('chev', 11) + '</a>' : '') + '</nav>';
+    var tabs = '<nav class="settings-tabs"><button class="subtab ' + (S.slaTab === 'live' ? 'active' : '') + '" data-act="slaTab" data-v="live">Live status</button>' + (can('sla.manage') ? '<a class="subtab" href="#/settings/sla">Configuration ' + ic('chev', 11) + '</a>' : '') + '</nav>';
     var head = '<div class="page-head"><div><h1 class="h1">SLA</h1><div class="watching">' + ic('brain', 14) + ' Monitoring every handoff from page visit to closed deal</div></div></div>';
     return '<div class="page">' + head + tabs + slaLive() + '</div>';
   }
+  /** 7-day trend as a sparkline; each day stays clickable for the day detail. */
   function trendBars(days, sel) {
-    var colors = { green: 'var(--status-green)', amber: 'var(--status-amber)', red: 'var(--status-red)', none: 'var(--border-default)' };
-    var max = Math.max.apply(null, days.map(function (d) { return d.avgMs || 0; }).concat([1]));
-    return '<div class="bars">' + days.map(function (d, i) { return '<div class="bar ' + (sel === i ? 'sel' : '') + '" data-act="slaDay" data-v="' + i + '" title="' + d.leads + ' leads"><i style="height:' + (d.avgMs == null ? 4 : Math.max(8, Math.round(d.avgMs / max * 100))) + '%;background:' + colors[d.color] + '"></i><span>' + d.label + '</span></div>'; }).join('') + '</div>';
+    var colors = { green: 'var(--positive)', amber: 'var(--warning)', red: 'var(--danger)', none: 'var(--text-quaternary)' };
+    var vals = days.map(function (d) { return d.avgMs; });
+    var max = Math.max.apply(null, vals.map(function (v) { return v || 0; }).concat([1]));
+    var W = 280, H = 48, step = W / Math.max(1, days.length - 1);
+    var pts = days.map(function (d, i) { return [Math.round(i * step), d.avgMs == null ? H - 2 : Math.round(H - 4 - (d.avgMs / max) * (H - 10))]; });
+    var path = pts.map(function (p, i) { return (i ? 'L' : 'M') + p[0] + ' ' + p[1]; }).join(' ');
+    return '<svg class="spark" viewBox="-4 0 ' + (W + 8) + ' ' + H + '" preserveAspectRatio="none" style="margin-top:14px;height:56px"><path d="' + path + '" fill="none" stroke="var(--text-tertiary)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>' +
+      pts.map(function (p, i) { return '<circle cx="' + p[0] + '" cy="' + p[1] + '" r="' + (sel === i ? 4.5 : 3) + '" fill="' + colors[days[i].color] + '" data-act="slaDay" data-v="' + i + '" style="cursor:pointer"><title>' + days[i].label + ' · ' + days[i].leads + ' leads</title></circle>'; }).join('') + '</svg>' +
+      '<div class="row" style="justify-content:space-between;margin-top:4px">' + days.map(function (d, i) { return '<span class="ts" data-act="slaDay" data-v="' + i + '" style="cursor:pointer;' + (sel === i ? 'color:var(--text-primary)' : '') + '">' + d.label + '</span>'; }).join('') + '</div>';
   }
   function slaLive() {
     var sp = D.live.avgResponseTime == null ? null : Math.round(D.live.avgResponseTime / 1000);
@@ -889,13 +1055,13 @@
           (dd.team.length ? '<div class="label" style="margin-top:12px">Fastest that day</div>' + dd.team.map(function (t) { return '<div class="list-row">' + av(t.id, 24) + '<span class="grow">' + esc(t.name) + '</span><b>' + dur(t.avgMs, true) + '</b></div>'; }).join('') : '')) + '</div>';
     }
     return '<div class="sla-grid">' +
-      '<div class="card"><div class="label">Avg response time</div><div style="font:700 56px/1 var(--f-display);margin-top:12px;letter-spacing:-0.01em" class="' + speedClass(sp) + '">' + secs(sp) + '</div>' +
+      '<div class="card"><div class="t-caption-em" style="color:var(--text-tertiary)">Avg response time</div><div class="metric-lg ' + speedClass(sp) + '" style="margin-top:4px">' + secs(sp) + '</div>' +
       (today != null && m30 != null ? '<div class="small" style="margin-top:10px">Today ' + secs(today) + ' vs 30-day avg ' + secs(m30) + ' <span class="' + (today <= m30 ? 'green' : 'red') + '">' + ic(today <= m30 ? 'arrowDown' : 'arrowUp', 12) + ' ' + secs(Math.abs(today - m30)) + (today <= m30 ? ' faster' : ' slower') + '</span></div>' : '') +
       '<div class="divider"></div>' + (!tm ? skel(3) : tm.__error ? errBox(tm) : tm.map(function (u) { var w = u.avgThisWeekMs == null ? null : u.avgThisWeekMs / 1000, a = u.avg30dMs == null ? null : u.avg30dMs / 1000; return '<div class="list-row">' + av(u.id, 28) + '<span class="grow">' + esc(u.name) + '</span><span class="ts" style="width:80px">This week</span><b class="' + (u.improving === false ? 'red' : 'green') + '" style="width:80px">' + secs(w) + '</b><span class="ts" style="width:110px">30d ' + secs(a) + '</span></div>'; }).join('')) + '</div>' +
       '<div class="col gap24"><div class="card"><div class="label">SLA trend · 7 days</div>' + (!tr ? skel(1) : tr.__error ? errBox(tr) : trendBars(tr.days, S.slaDay)) + dayPanel + '</div>' +
       '<div class="card"><div class="spread"><div class="label">Overdue now</div><span class="badge b-red">' + (od && !od.__error ? od.count : '…') + '</span></div>' + (!od ? skel(2) : od.__error ? errBox(od) : od.count ? list(od).map(overdueRow).join('') : okEmpty()) + '</div></div></div>' +
-      (planOk('watchtower') ? '<div class="card" style="margin-top:24px"><div class="h3">Cross-tool SLA breaches</div>' + (!ct ? skel(2) : ct.__error ? errBox(ct) : !ct.connected ? '<div class="small" style="margin-top:8px">Connect a CRM or email platform to monitor cross-tool SLA. <a href="#/settings/integrations">Go to Integrations</a></div>' :
-        list(ct).length ? list(ct).map(function (b) { return '<div class="list-row"><span class="badge nodot ' + ({ crm: 'b-purple', email: 'b-blue', ads: 'b-amber', slack: 'b-grey' }[b.type] || 'b-grey') + '" style="width:80px;justify-content:center">' + (b.type || '').toUpperCase() + '</span><b style="width:160px">' + esc(b.leadName) + '</b><span class="grow small">' + esc(RULES[b.breachType] || b.breachType) + '</span><span style="width:120px">' + esc(b.assigneeName || '—') + '</span><span class="overdue-t" style="width:70px">+' + b.hoursExceeded + 'h</span><a class="btn btn-ghost btn-sm" href="#/leads/' + b.leadId + '">View Lead</a></div>'; }).join('') : '<div class="small" style="margin-top:8px">No cross-tool breaches right now.</div>') + '</div>' : '') +
+      (planOk('watchtower') ? '<div class="card" style="margin-top:24px"><div class="h3">Cross-tool SLA breaches</div>' + (!ct ? skel(2) : ct.__error ? errBox(ct) : !ct.connected ? '<div class="small" style="margin-top:8px">Connect a CRM or email platform to monitor cross-tool SLA. <a href="#/settings/integrations">Go to integrations</a></div>' :
+        list(ct).length ? list(ct).map(function (b) { return '<div class="list-row"><span class="badge nodot ' + ({ crm: 'b-purple', email: 'b-blue', ads: 'b-amber', slack: 'b-grey' }[b.type] || 'b-grey') + '" style="width:80px;justify-content:center">' + cap(b.type || '') + '</span><b style="width:160px">' + esc(b.leadName) + '</b><span class="grow small">' + esc(RULES[b.breachType] || b.breachType) + '</span><span style="width:120px">' + esc(b.assigneeName || '—') + '</span><span class="overdue-t" style="width:70px">+' + b.hoursExceeded + 'h</span><a class="btn btn-ghost btn-sm" href="#/leads/' + b.leadId + '">View lead</a></div>'; }).join('') : '<div class="small" style="margin-top:8px">No cross-tool breaches right now.</div>') + '</div>' : '') +
       '<div class="card" style="margin-top:24px"><div class="h3">Team SLA health</div><div class="small" style="margin-bottom:8px">Data only. No ranking.</div>' +
       (!tm || tm.__error ? '' : tm.map(function (u) { return '<div class="list-row">' + av(u.id, 28) + '<span class="grow">' + esc(u.name) + '</span><span style="width:140px">Avg ' + secs(u.avgThisWeekMs == null ? null : u.avgThisWeekMs / 1000) + '</span><span style="width:140px">Ack rate ' + (u.acknowledgmentRate == null ? '—' : Math.round(u.acknowledgmentRate * 100) + '%') + '</span><span style="width:110px" class="' + (u.breachesThisWeek ? 'red' : 'green') + '">' + u.breachesThisWeek + ' breaches</span></div>'; }).join('')) + '</div>';
   }
@@ -911,13 +1077,13 @@
     }
     function notifyRow(r) { return '<div class="row wrap gap16" style="margin-top:12px"><span class="small">Notify via:</span>' + [['ai_panel', 'AI Panel'], ['email', 'Email'], ['telegram', 'Telegram']].map(function (x) { return '<label class="checkbox"><input type="checkbox" data-ch="' + x[0] + '" ' + (r.notificationChannels.indexOf(x[0]) >= 0 ? 'checked' : '') + '/> ' + x[1] + '</label>'; }).join('') + '</div>'; }
     var tools = !ct ? skel(2) : ct.__error ? errBox(ct) : ct.length ? ct.map(function (t) {
-      return '<div class="intcard" data-integration="' + t.integrationId + '"><div class="spread"><div class="h3" style="font-size:14px">' + esc(INT_NAMES[t.provider] || t.provider) + '</div><span class="badge b-green">Connected</span></div><div class="ts">Connection: ' + esc(t.method || '') + '</div><div class="small">After a lead is acknowledged in Camplo, flag it if:</div>' + t.rules.map(rule).join('') + (t.rules[0] ? notifyRow(t.rules[0]) : '') + '<div class="row" style="justify-content:flex-end"><button class="btn btn-primary" data-act="saveCross" data-id="' + t.integrationId + '">Save Changes</button></div></div>';
-    }).join('') : '<div class="card"><div class="small">Connect a CRM or email platform to configure cross-tool SLA monitoring.</div><a class="btn btn-ghost" style="margin-top:12px" href="#/settings/integrations">Go to Integrations</a></div>';
+      return '<div class="intcard" data-integration="' + t.integrationId + '"><div class="spread"><div class="h3" style="font-size:14px">' + esc(INT_NAMES[t.provider] || t.provider) + '</div><span class="badge b-green">Connected</span></div><div class="ts">Connection: ' + esc(t.method || '') + '</div><div class="small">After a lead is acknowledged in Camplo, flag it if:</div>' + t.rules.map(rule).join('') + (t.rules[0] ? notifyRow(t.rules[0]) : '') + '<div class="row" style="justify-content:flex-end"><button class="btn btn-primary" data-act="saveCross" data-id="' + t.integrationId + '">Save changes</button></div></div>';
+    }).join('') : '<div class="card"><div class="small">Connect a CRM or email platform to configure cross-tool SLA monitoring.</div><a class="btn btn-ghost" style="margin-top:12px" href="#/settings/integrations">Go to integrations</a></div>';
     return '<div style="max-width:960px"><div class="card"><div class="h3">Response threshold</div><div class="row wrap" style="margin-top:12px"><span class="small">Leads unacknowledged after</span><input class="input" type="number" min="1" style="width:90px" value="' + (cfg.sla_threshold_minutes % 60 === 0 && cfg.sla_threshold_minutes >= 60 ? cfg.sla_threshold_minutes / 60 : cfg.sla_threshold_minutes) + '" id="slaMin" /><select class="select" style="width:130px" id="slaUnit"><option value="1">Minutes</option><option value="60"' + (cfg.sla_threshold_minutes % 60 === 0 && cfg.sla_threshold_minutes >= 60 ? ' selected' : '') + '>Hours</option></select><span class="small">will be marked overdue.</span></div>' +
       '<div class="setting-row" style="margin-top:12px"><div><b>VIP lead rules</b><div class="small">VIP pages get a tighter threshold.</div></div><button class="toggle ' + (cfg.vip_lead_enabled ? 'on' : '') + '" id="vipToggle" data-act="toggle"></button></div>' +
       '<div class="row wrap" style="margin-top:8px"><span class="small">VIP threshold (minutes)</span><input class="input" type="number" min="1" style="width:90px" id="vipMin" value="' + cfg.vip_sla_threshold_minutes + '"/><span class="small">Daily digest time (UTC)</span><input class="input" type="time" style="width:120px" id="digestTime" value="' + cfg.daily_summary_time + '"/></div>' +
       '<div class="label" style="margin-top:16px">VIP pages</div>' + cfg.vipPages.map(function (p) { return '<div class="setting-row"><span class="mono">' + esc(p.name) + '</span><button class="toggle ' + (p.vip ? 'on' : '') + '" data-act="toggle" data-vip="' + p.id + '"></button></div>'; }).join('') +
-      '<div class="row" style="justify-content:flex-end;margin-top:12px"><span class="errmsg hidden" id="slaErr"></span><button class="btn btn-primary" data-act="saveSla">Save Changes</button></div></div>' +
+      '<div class="row" style="justify-content:flex-end;margin-top:12px"><span class="errmsg hidden" id="slaErr"></span><button class="btn btn-primary" data-act="saveSla">Save changes</button></div></div>' +
       '<div class="section-label"><span class="h2">Cross-Tool SLA Monitoring</span></div><div class="small italic" style="color:var(--text-muted);margin:-4px 0 16px">Monitor SLA across the entire lead journey — not just first acknowledgment.</div>' +
       (planOk('watchtower') ? '<div class="col gap16">' + tools + '</div>' : '<div class="card"><div class="spread"><div class="small">Cross-tool SLA monitoring is part of Watchtower.</div>' + planChip('watchtower') + '</div></div>') +
       '<div class="card" style="margin-top:16px"><div class="h3">Notification rules</div>' + cfg.notificationRules.map(function (u) {
@@ -944,15 +1110,15 @@
       (t.canAcknowledge ? '<div style="margin:10px 0 0 40px"><button class="btn btn-primary btn-sm" data-act="ackTeamNote" data-id="' + t.id + '">Acknowledge</button></div>' : '') + '</article>';
   }
   function teamNotesScreen() {
-    if (!planOk('growth')) return '<div class="page"><h1 class="h1">Team Notes</h1><div class="card" style="margin-top:16px"><div class="spread"><div class="small">Address notes to teammates with deadlines and attachments.</div>' + planChip('growth') + '</div></div></div>';
+    if (!planOk('growth')) return '<div class="page"><h1 class="h1">Team notes</h1><div class="card" style="margin-top:16px"><div class="spread"><div class="small">Address notes to teammates with deadlines and attachments.</div>' + planChip('growth') + '</div></div></div>';
     var items_ = D.teamNotes;
     var compose = can('team_notes.post') ? '<aside class="rail"><div class="card"><div class="h3">New team note</div><div class="field" style="margin-top:12px"><label>To</label><div class="col gap4" id="tnTo">' +
       D.team.filter(function (u) { return u.id !== D.me.id; }).map(function (u) { return '<label class="checkbox"><input type="checkbox" value="' + u.id + '"/> @' + esc(u.name) + '</label>'; }).join('') + '</div></div>' +
       '<div class="field" style="margin-top:12px"><label>Attach to (optional)</label><select class="select" id="tnAttach"><option value="">Standalone</option>' + D.campaigns.map(function (c) { return '<option value="campaign:' + c.id + '">Campaign: ' + esc(c.name) + '</option>'; }).join('') +
       D.leads.filter(function (l) { return !l.respondedAt; }).slice(0, 30).map(function (l) { return '<option value="lead:' + l.id + '">Lead: ' + esc(l.name) + '</option>'; }).join('') + '</select></div>' +
       '<div class="field" style="margin-top:12px"><label>Deadline (optional)</label><input class="input" type="datetime-local" id="tnDue" /></div>' +
-      '<textarea class="input" id="tnBody" style="margin-top:12px" placeholder="Write a note… Notes cannot be deleted once posted."></textarea><span class="errmsg hidden" id="tnErr"></span><button class="btn btn-primary btn-full" style="margin-top:12px" data-act="postTeamNote">Post Team Note</button></div></aside>' : '';
-    return '<div class="page"><div class="page-head"><div><h1 class="h1">Team Notes</h1><div class="small italic" style="color:var(--text-muted);margin-top:6px">The complete workspace record. Notes cannot be deleted. Editable within 2 hours.</div></div><a class="btn btn-ghost" href="#/me">Notes addressed to me</a></div>' +
+      '<textarea class="input" id="tnBody" style="margin-top:12px" placeholder="Write a note… Notes cannot be deleted once posted."></textarea><span class="errmsg hidden" id="tnErr"></span><button class="btn btn-accent btn-full" style="margin-top:12px" data-act="postTeamNote">Post team note</button></div></aside>' : '';
+    return '<div class="page"><div class="page-head"><div><h1 class="h1">Team notes</h1><div class="small italic" style="color:var(--text-muted);margin-top:6px">The complete workspace record. Notes cannot be deleted. Editable within 2 hours.</div></div><a class="btn btn-ghost" href="#/me">Notes addressed to me</a></div>' +
       '<div class="dossier" style="grid-template-columns:' + (compose ? 'minmax(0,1fr) 380px' : '1fr') + '"><div class="col gap12">' + (items_.length ? items_.map(teamNoteCard).join('') : empty('note', 'No team notes yet.', can('team_notes.post') ? 'Leave the first note for a teammate.' : '')) + '</div>' + compose + '</div></div>';
   }
   function myPerformance() {
@@ -960,7 +1126,7 @@
     var mine = D.leads.filter(function (l) { return l.assignee === D.me.id && !l.respondedAt; });
     var addressed = D.teamNotes.filter(function (t) { return t.addressedToMe; });
     var unread = addressed.filter(function (t) { return t.unread; }).length;
-    return '<div class="page"><div class="page-head"><div class="row gap12">' + av(D.me.id, 40) + '<div><h1 class="h1">My Performance</h1><div class="small" style="margin-top:6px">Your own numbers, for your own growth. Not a leaderboard.</div></div></div></div>' +
+    return '<div class="page"><div class="page-head"><div class="row gap12">' + av(D.me.id, 40) + '<div><h1 class="h1">My performance</h1><div class="small" style="margin-top:6px">Your own numbers, for your own growth. Not a leaderboard.</div></div></div></div>' +
       '<div class="kpis" style="grid-template-columns:repeat(4,1fr)">' +
       '<div class="kpi"><div class="label">Speed-to-lead (week)</div><div class="display ' + speedClass(me.week) + '" style="font-size:36px">' + secs(me.week) + '</div>' + (me.week != null && me.avg30 != null ? '<div class="kpi-sub ' + (me.week <= me.avg30 ? 'green' : 'red') + '">' + ic(me.week <= me.avg30 ? 'arrowDown' : 'arrowUp', 11) + ' ' + secs(Math.abs(me.avg30 - me.week)) + (me.week <= me.avg30 ? ' faster' : ' slower') + ' than your 30d avg</div>' : '') + '</div>' +
       '<div class="kpi"><div class="label">Leads responded</div><div class="display" style="font-size:36px">' + (me.respondedWeek || 0) + '</div><div class="kpi-sub">This week</div></div>' +
@@ -994,8 +1160,8 @@
       (me.avatarUrl ? '<button class="btn btn-ghost" data-act="removeAvatar">Remove picture</button>' : '') + '<div class="ts">PNG, JPG or WebP · up to 2 MB</div></div></div>' +
       '<div class="field" style="margin-top:24px"><label>Name</label><div class="row"><input class="input" id="meName" value="' + esc(me.name) + '" maxlength="255"/><button class="btn btn-primary" data-act="saveMe">Save</button></div></div>' +
       '<div class="field" style="margin-top:16px"><label>Email</label><input class="input" value="' + esc(me.email) + '" disabled /></div>' +
-      '<div class="setting-row" style="margin-top:16px"><div><b>Light theme</b><div class="small">Switch between dark and light.</div></div><button class="toggle ' + (document.documentElement.getAttribute('data-theme') === 'light' ? 'on' : '') + '" data-act="theme"></button></div>' +
-      '<div class="field" style="margin-top:16px"><label>Role</label><div><span class="badge nodot b-blue">' + me.role.toUpperCase() + '</span></div></div></div>';
+      '<div class="setting-row" style="margin-top:16px"><div><b>Dark theme</b><div class="small">Follows your device until you choose.</div></div><button class="toggle ' + (isDark() ? 'on' : '') + '" data-act="theme"></button></div>' +
+      '<div class="field" style="margin-top:16px"><label>Role</label><div><span class="badge nodot b-blue">' + cap(me.role.toLowerCase()) + '</span></div></div></div>';
   }
   function setSla() { return slaConfig(); }
   function setSubscription() {
@@ -1026,7 +1192,7 @@
   }
   function setTeam() {
     var inv = can('team.invite') ? lazy('set:invites', '/team/invitations?limit=100', list) : [];
-    return '<div class="spread" style="margin-bottom:16px"><div><div class="h2">Team</div>' + (isOwner() ? '<div class="small" style="margin-top:4px">Use Permissions to control what each teammate can change. Only you can assign leads, change plans, roles or remove people.</div>' : '') + '</div>' + (can('team.invite') ? '<button class="btn btn-primary" data-act="invite">Invite Member</button>' : '') + '</div>' +
+    return '<div class="spread" style="margin-bottom:16px"><div><div class="h2">Team</div>' + (isOwner() ? '<div class="small" style="margin-top:4px">Use Permissions to control what each teammate can change. Only you can assign leads, change plans, roles or remove people.</div>' : '') + '</div>' + (can('team.invite') ? '<button class="btn btn-primary" data-act="invite">Invite member</button>' : '') + '</div>' +
       (D.team.length === 1 ? empty('plus', 'Invite your first team member.', '', can('team.invite') ? '<button class="btn btn-primary" data-act="invite">Invite</button>' : '') : '') +
       '<div class="table-wrap">' + D.team.map(function (u) {
         var rb = { OWNER: 'b-grey', ADMIN: 'b-blue', MEMBER: 'b-grey' }[u.role];
@@ -1035,7 +1201,7 @@
         return '<div class="member-row" data-act="member" data-id="' + u.id + '">' + av(u.id, 40) + '<b>' + esc(u.name) + '</b><span class="sec">' + esc(u.email) + '</span><span class="badge nodot ' + rb + '">' + u.role + '</span><span class="ts" data-ago="' + u.lastActive + '"></span><span class="acts">' + acts + '</span></div>';
       }).join('') + '</div>' +
       (inv && !inv.__error && inv.length ? '<div class="section-label"><span class="label">Pending invitations</span></div><div class="table-wrap">' + inv.map(function (i) {
-        return '<div class="member-row" style="cursor:default"><span class="avatar s40">@</span><b>' + esc(i.email) + '</b><span class="sec">Invited ' + ago(ms(i.invitedAt)) + '</span><span class="badge nodot ' + (i.status === 'expired' ? 'b-red' : 'b-grey') + '">' + i.status.toUpperCase() + '</span><span></span><span class="acts" style="opacity:1"><button class="linkbtn" data-act="resendInvite" data-id="' + i.id + '">Resend</button><button class="linkbtn" data-act="cancelInvite" data-id="' + i.id + '">Cancel ×</button></span></div>';
+        return '<div class="member-row" style="cursor:default"><span class="avatar s40">@</span><b>' + esc(i.email) + '</b><span class="sec">Invited ' + ago(ms(i.invitedAt)) + '</span><span class="badge nodot ' + (i.status === 'expired' ? 'b-red' : 'b-grey') + '">' + cap(i.status) + '</span><span></span><span class="acts" style="opacity:1"><button class="linkbtn" data-act="resendInvite" data-id="' + i.id + '">Resend</button><button class="linkbtn" data-act="cancelInvite" data-id="' + i.id + '">Cancel ×</button></span></div>';
       }).join('') + '</div>' : '');
   }
   var PROVIDERS = [['anthropic', 'Anthropic'], ['openai', 'OpenAI'], ['deepseek', 'DeepSeek'], ['mimo', 'MiMo'], ['arcee', 'Arcee'], ['gemini', 'Google'], ['glm', 'GLM'], ['minimax', 'MiniMax'], ['bytedance', 'ByteDance / Seed'], ['kimi', 'Kimi / Moonshot'], ['groq', 'Groq'], ['mistral', 'Mistral'], ['xai', 'xAI'], ['qwen', 'Qwen'], ['openrouter', 'OpenRouter'], ['other', 'Other']];
@@ -1137,10 +1303,10 @@
     if (!inb || !out) return skel(4);
     return '<div class="col gap16" style="max-width:1080px"><div class="card"><div class="spread wrap"><div><div class="h3">Inbound webhooks</div><div class="small">External tools send lead data to these URLs. Camplo receives and attributes it automatically. Every hosted page also has its own signed webhook (see Pages). <a href="/docs/webhooks.html#leads" target="_blank" rel="noopener">Payload &amp; signing reference ↗</a></div></div></div>' +
       '<div style="margin-top:12px">' + (inb.__error ? errBox(inb) : inb.length ? inb.map(function (w) { return '<div class="list-row"><span class="mono grow" style="word-break:break-all">' + esc(w.url) + '</span><span style="width:220px">' + esc(w.sourceLabel) + (w.campaignName ? '<div class="ts">→ ' + esc(w.campaignName) + '</div>' : '') + '</span><span class="ts" style="width:110px">' + ago(ms(w.lastReceivedAt)) + '</span><span class="badge ' + (w.status === 'active' ? 'b-green' : 'b-grey') + '">' + w.status + '</span><button class="close" data-act="copy" data-v="' + esc(w.url) + '">' + ic('copy', 14) + '</button><button class="close" data-act="deleteInbound" data-id="' + w.id + '">' + ic('x', 14) + '</button></div>'; }).join('') : '<div class="small">No named inbound webhooks yet.</div>') + '</div>' +
-      '<div class="row wrap" style="margin-top:12px"><input class="input" id="ibLabel" placeholder="Source label e.g. Facebook Ads — Black Friday" style="max-width:320px"/><select class="select" id="ibCamp" style="width:220px"><option value="">No campaign</option>' + D.campaigns.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name) + '</option>'; }).join('') + '</select><button class="btn btn-primary" data-act="createInbound">Add Inbound Webhook</button></div></div>' +
+      '<div class="row wrap" style="margin-top:12px"><input class="input" id="ibLabel" placeholder="Source label e.g. Facebook Ads — Black Friday" style="max-width:320px"/><select class="select" id="ibCamp" style="width:220px"><option value="">No campaign</option>' + D.campaigns.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name) + '</option>'; }).join('') + '</select><button class="btn btn-primary" data-act="createInbound">Add inbound webhook</button></div></div>' +
       '<div class="card"><div><div class="h3">Outbound webhooks</div><div class="small">Camplo sends events to these URLs — signed with HMAC-SHA256 in X-Camplo-Signature when a secret is set. <a href="/docs/webhooks.html#events" target="_blank" rel="noopener">What each event sends ↗</a></div></div><div style="margin-top:12px">' +
       (out.__error ? errBox(out) : out.length ? out.map(function (w) { return '<div class="list-row"><span class="mono grow" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(w.destinationUrl) + '</span><span class="chip">' + esc(w.eventTrigger) + '</span><span class="ts" style="width:110px">' + (w.lastSentAt ? ago(ms(w.lastSentAt)) : 'never sent') + '</span><span class="badge ' + (w.status === 'active' ? 'b-green' : 'b-grey') + '">' + w.status + '</span><button class="close" data-act="deleteOutbound" data-id="' + w.id + '">' + ic('x', 14) + '</button></div>'; }).join('') : '<div class="small">No outbound webhooks yet.</div>') + '</div>' +
-      '<div class="row wrap" style="margin-top:12px"><input class="input" id="obUrl" placeholder="https://hooks.example.com/camplo" style="max-width:320px"/><select class="select" id="obEvent" style="width:200px">' + EVENTS.map(function (e) { return '<option>' + e + '</option>'; }).join('') + '</select><input class="input" id="obSecret" placeholder="HMAC secret (optional)" style="width:200px"/><button class="btn btn-primary" data-act="createOutbound">Add Outbound Webhook</button></div></div>' +
+      '<div class="row wrap" style="margin-top:12px"><input class="input" id="obUrl" placeholder="https://hooks.example.com/camplo" style="max-width:320px"/><select class="select" id="obEvent" style="width:200px">' + EVENTS.map(function (e) { return '<option>' + e + '</option>'; }).join('') + '</select><input class="input" id="obSecret" placeholder="HMAC secret (optional)" style="width:200px"/><button class="btn btn-primary" data-act="createOutbound">Add outbound webhook</button></div></div>' +
       '<div class="card"><div class="h3">Third-party integration API keys</div>' + (!ints || ints.__error ? '' : (ints.filter(function (i) { return i.status === 'connected' || i.status === 'failed'; }).map(function (i) { var sk = Object.keys(i.secrets || {}); return '<div class="list-row"><span class="grow"><b>' + esc(i.name) + '</b>' + (i.webhooks && i.webhooks.leads ? ' <span class="chip">Lead webhook</span>' : '') + '</span><span class="mono">' + esc(sk.length ? i.secrets[sk[0]] : (i.apiKeyMasked || 'No key needed')) + '</span>' + statusBadge(i.status) + '<button class="btn btn-ghost btn-sm" data-act="connectInt" data-v="' + i.provider + '">Edit</button></div>'; }).join('') || '<div class="small" style="margin-top:8px">No integrations connected yet. <a href="#/settings/integrations">Go to the Integrations tab.</a></div>')) + '</div>' +
       '<div class="card" style="opacity:0.7"><div class="spread"><div class="h3">Camplo API</div><span class="badge b-grey">Coming soon</span></div><div class="small" style="margin-top:6px">Give external tools access to your Camplo data via our API. Your developer can use this to build custom integrations on top of Camplo.</div><button class="btn btn-ghost" disabled style="margin-top:12px;cursor:not-allowed">Generate API Key</button></div></div>';
   }
@@ -1179,9 +1345,9 @@
       '<div class="field"><label>Plan</label><select class="select" name="plan"><option value="starter">Starter — ' + planPrice('starter') + '/mo</option><option value="growth" selected>Growth — ' + planPrice('growth') + '/mo</option><option value="watchtower">Watchtower — ' + planPrice('watchtower') + '/mo</option></select></div>' +
       '<span class="errmsg hidden" id="formErr"></span><button class="btn btn-primary btn-full" type="submit">Create account</button></form><div class="small" style="text-align:center">Already have an account? <a href="#/login">Log in</a></div>');
     if (top === 'forgot' || top === 'forgot-password') return authWrap(S.forgotSent ? '<div class="h2" style="text-align:center">Check your email</div><p class="small" style="text-align:center">If an account exists for ' + esc(S.forgotSent) + ', you\'ll receive a reset link shortly.</p><a href="#/login" class="small" style="text-align:center">← Back to login</a>'
-      : '<div class="h2" style="text-align:center">Reset your password</div><form class="col gap16" data-form="forgot"><div class="field"><label>Email</label><input class="input" name="email" type="email" required placeholder="you@company.com" /></div><button class="btn btn-primary btn-full" type="submit">Send Reset Link</button></form><a href="#/login" class="small" style="text-align:center">← Back to login</a>');
+      : '<div class="h2" style="text-align:center">Reset your password</div><form class="col gap16" data-form="forgot"><div class="field"><label>Email</label><input class="input" name="email" type="email" required placeholder="you@company.com" /></div><button class="btn btn-primary btn-full" type="submit">Send reset link</button></form><a href="#/login" class="small" style="text-align:center">← Back to login</a>');
     if (top === 'reset-password') return authWrap(S.resetDone ? '<div class="h2" style="text-align:center">Password reset successfully.</div><a class="btn btn-primary btn-full" href="#/login">Sign in</a>'
-      : '<div class="h2" style="text-align:center">Choose a new password</div><form class="col gap16" data-form="reset"><input type="hidden" name="token" value="' + esc(q.get('token') || '') + '"/><div class="field"><label>New password</label><input class="input" name="p1" type="password" minlength="8" required /></div><div class="field"><label>Confirm password</label><input class="input" name="p2" type="password" minlength="8" required /><span class="errmsg hidden" id="formErr"></span></div><button class="btn btn-primary btn-full" type="submit">Reset Password</button></form>');
+      : '<div class="h2" style="text-align:center">Choose a new password</div><form class="col gap16" data-form="reset"><input type="hidden" name="token" value="' + esc(q.get('token') || '') + '"/><div class="field"><label>New password</label><input class="input" name="p1" type="password" minlength="8" required /></div><div class="field"><label>Confirm password</label><input class="input" name="p2" type="password" minlength="8" required /><span class="errmsg hidden" id="formErr"></span></div><button class="btn btn-primary btn-full" type="submit">Reset password</button></form>');
     if (top === 'accept-invite') return authWrap('<div class="h2" style="text-align:center">Join your team on Camplo</div><form class="col gap16" data-form="accept"><input type="hidden" name="token" value="' + esc(q.get('token') || '') + '"/><div class="field"><label>Your name</label><input class="input" name="name" /></div><div class="field"><label>Choose a password</label><input class="input" name="password" type="password" minlength="8" required /></div><span class="errmsg hidden" id="formErr"></span><button class="btn btn-primary btn-full" type="submit">Accept invite</button></form>');
     if (top === 'pending') return authWrap('<div class="h2" style="text-align:center">Your account is under review</div><p class="small" style="text-align:center">Payment received. We activate new workspaces within one business day — you\'ll get an email as soon as yours is live.</p><a href="#/login" class="small" style="text-align:center">Back to login</a>');
     if (top === 'share') return clientView(r.parts[1]);
@@ -1239,21 +1405,110 @@
 
   function unreadMine() { return (D && D.teamNotes || []).filter(function (t) { return t.addressedToMe && t.unread; }).length; }
 
-  /** Phone: team notes, with the ones addressed to me first. */
-  function mobileNotes() {
-    var mine = D.teamNotes.filter(function (t) { return t.addressedToMe; });
-    var others = D.teamNotes.filter(function (t) { return !t.addressedToMe; });
-    var tab = S.mNotesTab || 'mine';
-    var list = tab === 'mine' ? mine : others;
-    return '<div class="page" style="max-width:640px"><div class="h2">Notes</div>' +
-      '<div class="pills" style="margin:12px 0 16px"><button class="pill ' + (tab === 'mine' ? 'active' : '') + '" data-act="mNotes" data-v="mine">For me' + (unreadMine() ? ' · ' + unreadMine() : '') + '</button><button class="pill ' + (tab === 'all' ? 'active' : '') + '" data-act="mNotes" data-v="all">Team notes</button></div>' +
-      '<div class="col gap12">' + (list.length ? list.map(teamNoteCard).join('') : empty('note', tab === 'mine' ? 'No notes for you.' : 'No other team notes.', '')) + '</div></div>';
+  // ================================================================ MOBILE (<768px) — triage only: Feed, Notes, Ask Camplo
+  function sessionGet(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
+  function sessionSet(k, v) { try { sessionStorage.setItem(k, v); } catch (e) { /* private mode */ } }
+  function badgeCount() {
+    var seen = +(store('camplo-notif-seen') || 0);
+    return D.notifs.notifications.filter(function (n) { return !n.read && ms(n.createdAt) > seen; }).length;
+  }
+  function mobileShell(p) {
+    var top = p[0];
+    if (top !== 'feed' && top !== 'notes') { location.replace('#/feed'); return ''; }
+    var bc = badgeCount();
+    var banner = sessionGet('camplo-mbanner') ? '' :
+      '<div class="mnotice mbanner" id="mbanner">' + ic('monitor', 20) + '<div class="grow"><div class="t-body">Mobile camplo is for triage — flags, notes, and Ask Camplo.</div><div class="small" style="color:var(--text-tertiary)">The full experience lives on the desktop version.</div></div><button class="ghost-x" data-act="mbannerX" aria-label="Dismiss">' + ic('x', 16) + '</button></div>';
+    return '<div class="mapp"><header class="mtop"><a class="logo" data-act="mtop" aria-label="Scroll to top">c<span>.</span></a><div class="r">' +
+      '<button class="hit mbell" data-act="mnotifs" aria-label="Notifications">' + ic('bell', 24) + (bc ? '<span class="bdg">' + bc + '</span>' : '') + '</button>' +
+      '<button class="hit" data-act="maccount" aria-label="Account"><span class="mav" style="' + (D.me.avatarUrl ? '' : hueStyle(D.me.id)) + '">' + avatarInner(D.me) + '</span></button></div></header>' +
+      banner + '<main class="mbody">' + (top === 'notes' ? mNotes() : mFeed()) + '</main>' +
+      '<button class="mfab" data-act="chat" aria-label="Ask Camplo">' + ic('brain', 22) + '</button>' +
+      '<nav class="mtabs"><button class="' + (top === 'feed' ? 'on' : '') + '" data-go="feed">' + ic('feed', 24) + 'Feed</button>' +
+      '<button class="' + (top === 'notes' ? 'on' : '') + '" data-go="notes">' + ic('note', 24) + 'Notes' + (unreadMine() ? '<span class="bdg">' + unreadMine() + '</span>' : '') + '</button></nav></div>';
   }
 
-  function mobileFeed() {
-    return '<div class="page" style="max-width:640px"><div class="spread"><div class="h2">Feed</div>' + (D.live.overdueCount ? '<span class="badge b-red b-bold">' + D.live.overdueCount + ' overdue</span>' : '') + '</div><div class="feed">' + sortInsights(D.insights).map(function (i, x) { return insightCard(i, x); }).join('') + '</div>' +
-      '<button class="btn btn-ghost btn-full" style="margin-top:16px" data-act="refreshInsights">' + ic('refresh', 14) + ' Refresh</button></div>';
+  function mFeed() {
+    var od = D.live.overdueCount;
+    var live = D.pages.filter(function (x) { return x.status === 'ACTIVE'; }).length;
+    var active = D.campaigns.filter(function (c) { return c.status !== 'COMPLETE'; }).length;
+    var flags = flagItems().filter(function (f) { return !f.go || f.id; }); // rule rows route to desktop; AI flags are the feed
+    var rules = flagItems().filter(function (f) { return f.go && !f.id; });
+    return '<div class="mhead"><h1 class="t-display">Feed</h1>' + (od ? '<span class="chip status-r"><span class="dot r dot6"></span>' + od + ' overdue</span>' : '') + '</div>' +
+      '<div class="mstatus">Watching <b>' + active + '</b> campaigns · <b>' + live + '</b> live pages · <b class="' + (od ? 'r' : '') + '">' + od + '</b> overdue</div>' +
+      mBrief() +
+      rules.concat(flags).map(function (f) {
+        return '<article class="mcard' + (f.sev === 'r' ? ' danger' : f.sev === 'a' ? ' warning' : '') + '"><div class="mflag-t"><span class="dot ' + f.sev + '"></span><span class="t-body-em grow">' + esc(f.title) + '</span><span class="ts">' + (f.t ? '<span data-ago="' + f.t + '"></span>' : '') + '</span></div>' +
+          (f.body ? '<div class="mflag-b">' + esc(f.body) + '</div>' : '') +
+          '<div class="mfoot">' + (f.tag ? '<span class="chip" data-act="notice">' + esc(f.tag) + '</span>' : '') + (f.id ? '<button class="mdismiss" data-act="dismissInsight" data-id="' + f.id + '">Dismiss</button>' : '') + '</div></article>';
+      }).join('') +
+      (!flags.length && !rules.length ? '<div><div class="t-body">All clear.</div><div class="small" style="color:var(--text-tertiary)">New flags appear here the moment Camplo spots them.</div></div>' : '');
   }
+
+  function mBrief() {
+    var b = D.live.brief;
+    var h = new Date().getHours(), greet = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+    var mine = b.mySpeedYesterday == null ? null : Math.round(b.mySpeedYesterday / 1000), mine30 = b.mySpeed30d == null ? null : Math.round(b.mySpeed30d / 1000);
+    var recent = D.insights.filter(function (i) { return Date.now() - i.t < 6 * HOUR && i.kind !== 'insufficient_evidence'; });
+    return '<section class="mb"><div class="t-title-1">' + greet + ', ' + esc(D.me.name.split(' ')[0]) + '</div><div class="ts" style="margin-bottom:12px">' + new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }) + '</div>' +
+      '<div class="q" style="margin-top:0"><div><div class="label">What happened yesterday</div><div class="qv">' + b.yesterday.received + '</div><div class="ts"><span class="green">' + b.yesterday.responded + ' responded</span></div></div>' +
+      '<div><div class="label">Needs attention today</div><div class="qv' + (D.live.overdueCount ? ' red' : '') + '">' + D.live.overdueCount + '</div><div class="ts">overdue</div></div>' +
+      '<div class="full"><div class="label">AI noticed recently</div><div class="small" style="margin-top:2px">' + (recent.length ? esc(recent[0].obs) : 'Nothing new in the last 6 hours.') + '</div></div>' +
+      '<div class="full"><div class="label">Your speed-to-lead yesterday</div><div class="qv">' + secs(mine) + '</div>' + (mine != null && mine30 != null ? '<div class="ts"><span class="' + (mine <= mine30 ? 'green' : 'red') + '">' + secs(Math.abs(mine30 - mine)) + ' ' + (mine <= mine30 ? 'faster' : 'slower') + '</span> than your 30-day average</div>' : '') + '</div></div></section>';
+  }
+
+  function mNotes() {
+    var tab = S.mNotesTab || 'mine';
+    var all = tab === 'mine' ? D.teamNotes.filter(function (t) { return t.addressedToMe && !t.archived; }) : D.teamNotes;
+    var limit = S.mNotesAll ? all.length : 10;
+    return '<h1 class="t-display">Notes</h1><div class="seg"><button class="' + (tab === 'mine' ? 'on' : '') + '" data-act="mNotes" data-v="mine">For me</button><button class="' + (tab === 'all' ? 'on' : '') + '" data-act="mNotes" data-v="all">Team notes</button></div>' +
+      (all.length ? all.slice(0, limit).map(mNoteCard).join('') : '<div><div class="t-body">' + (tab === 'mine' ? 'Nothing addressed to you.' : 'No team notes yet.') + '</div><div class="small" style="color:var(--text-tertiary)">' + (tab === 'mine' ? 'Notes teammates send you land here.' : 'Notes your team posts appear here.') + '</div></div>') +
+      (all.length > limit ? '<div style="text-align:center"><button class="chip" style="color:var(--text-quaternary)" data-act="mNotesMore">+' + (all.length - limit) + ' more</button></div>' : '');
+  }
+  function mNoteCard(t) {
+    var dl = t.deadline && t.deadlineStatus === 'pending';
+    return '<article class="mcard' + (dl ? ' warning' : '') + '" data-note="' + t.id + '" data-teamnote="' + t.id + '" data-unread="' + (t.unread ? 1 : 0) + '">' +
+      '<div class="row" style="margin-bottom:8px"><span class="mav" style="' + hueStyle(t.authorId) + '">' + avatarInner(user(t.authorId)) + '</span><span class="t-body-em grow ell">' + esc(t.authorName) + '</span><span class="ts" data-ago="' + ms(t.createdAt) + '"></span></div>' +
+      '<div class="mnote-chips">' + t.recipients.map(function (u) { return '<span class="chip" style="color:var(--text-primary)">@' + esc(u.name.split(' ')[0]) + '</span>'; }).join('') +
+      (t.attachment && t.attachment.type === 'campaign' ? '<span class="chip" data-act="notice">Campaign: ' + esc(t.attachment.name || '') + ' →</span>' : '') +
+      (t.deadline ? '<span class="chip">Deadline: ' + (ms(t.deadline) < Date.now() ? ago(ms(t.deadline)) : new Date(t.deadline).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })) + '</span>' : '') + '</div>' +
+      '<div class="t-body" style="white-space:pre-wrap">' + esc(t.content) + '</div>' +
+      (t.attachment && t.attachment.type === 'lead' ? '<span class="chip" style="margin-top:8px">' + ic('clip', 14) + '<span class="mono">' + esc(t.attachment.name || 'lead') + '</span></span>' : '') + '</article>';
+  }
+
+  /** Shared desktop-notice card, as a sheet: every desktop deep link ends here on a phone. */
+  function noticeSheet() {
+    openOverlay('<div class="msheet"><div class="row" style="align-items:flex-start;gap:12px">' + ic('monitor', 20) + '<div class="grow"><div class="t-body">This lives on the desktop version of camplo.</div><div class="small" style="color:var(--text-tertiary)">Campaigns, leads, pages, and SLA live on desktop. Mobile camplo keeps you on top of flags, notes, and Ask Camplo.</div></div></div>' +
+      '<div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="gotit" data-act="close">Got it</button></div></div>');
+  }
+  function accountSheet() {
+    openOverlay('<div class="msheet"><div class="pillbar"></div>' +
+      '<div class="srow"><span class="t-body grow">Theme</span><button class="gotit" data-act="theme">' + (isDark() ? '◐ Dark' : '◐ Light') + '</button></div>' +
+      '<div class="srow"><span class="mav" style="' + (D.me.avatarUrl ? '' : hueStyle(D.me.id)) + '">' + avatarInner(D.me) + '</span><div class="grow"><div class="t-body-em">' + esc(D.me.name) + '</div><div class="ts">' + cap(D.me.role) + ' · ' + esc(D.ws.name) + '</div></div></div>' +
+      '<div class="srow" data-act="logout" style="cursor:pointer"><span class="t-body" style="color:var(--text-secondary)">Sign out</span></div></div>');
+  }
+  function mNotifications() {
+    store('camplo-notif-seen', String(Date.now()));
+    var n = D.notifs.notifications;
+    openOverlay('<div class="mfull"><div class="mfh"><button class="hit" data-act="close" aria-label="Back">' + ic('back', 20) + '</button><span class="t-title-2 grow">Notifications</span><button class="hit ts" style="padding:0 8px;width:auto" data-act="mReadAll">Mark all read</button></div><div class="mfb">' +
+      (n.length ? n.map(function (x) {
+        return '<div class="mnrow" data-act="mOpenNotif" data-id="' + x.id + '" data-v="' + esc(x.kind) + '"><span class="ud' + (x.read ? ' read' : '') + '"></span><div class="grow"><div class="' + (x.read ? 't-body' : 't-body-em') + '">' + esc(notifTitle(x)) + '</div><div class="small">' + esc(x.description) + '</div><div class="ts">' + ago(ms(x.createdAt)) + '</div></div></div>';
+      }).join('') : '<div style="padding:16px"><div class="t-body">You\'re all caught up.</div><div class="small" style="color:var(--text-tertiary)">New alerts appear here.</div></div>') + '</div></div>');
+    render(true);
+  }
+  function notifTitle(x) { return { sla_breach: 'SLA breached', webhook_offline: 'Webhook offline', insight: 'New flag', team_note: 'Note for you', assignment: 'Lead assigned' }[x.kind] || 'Update'; }
+
+  // Long-press a note → Archive action sheet (notes are never deleted).
+  var pressTimer = null;
+  document.addEventListener('touchstart', function (e) {
+    var card = e.target.closest && e.target.closest('.mapp [data-note]');
+    if (!card) return;
+    pressTimer = setTimeout(function () {
+      var id = card.getAttribute('data-note'), t = byId(D.teamNotes, id);
+      if (!t || !t.addressedToMe || t.archived) return;
+      openOverlay('<div class="msheet"><div class="pillbar"></div><div class="srow" data-act="archiveNote" data-id="' + id + '" style="cursor:pointer">' + ic('archive', 18) + '<span class="t-body">Archive</span></div></div>');
+    }, 500);
+  }, { passive: true });
+  ['touchend', 'touchmove', 'touchcancel'].forEach(function (ev) { document.addEventListener(ev, function () { clearTimeout(pressTimer); }, { passive: true }); });
 
   // ================================================================ overlays
   function closeOverlay() { overlay.innerHTML = ''; S.chatOpen = false; document.removeEventListener('keydown', escClose); }
@@ -1279,7 +1534,7 @@
     return drawer('', '<div><div class="h3">Lifecycle — ' + esc(l ? l.name : '') + '</div><div class="row" style="margin-top:8px">' + (l && l.campaign ? '<span class="chip chip-blue">' + esc(l.campaignName) + '</span>' : '') + (l ? (l.respondedAt ? '<span class="badge b-green">Responded</span>' : '<span class="badge b-red">Not responded</span>') : '') + '</div></div>',
       (!lc ? skel(3) : lc.__error ? errBox(lc) : timeline(lc) + (lc.some(function (e) { return e.source !== 'camplo'; }) ? '' : '<div class="small" style="margin-top:16px">No external lifecycle events yet. Connect a CRM to see the full lead journey. <a href="#/settings/integrations" data-link>Connect</a></div>')) +
       '<div class="row gap16" style="margin-top:24px"><span class="row ts"><span class="dot b"></span>Camplo</span><span class="row ts"><span class="dot" style="background:#A855F7"></span>External</span><span class="row ts"><span class="dot o"></span>Milestone</span></div>' +
-      '<a class="btn btn-ghost" style="margin-top:24px" href="#/leads/' + id + '" data-link>Open Lead Dossier</a>');
+      '<a class="btn btn-ghost" style="margin-top:24px" href="#/leads/' + id + '" data-link>Open lead dossier</a>');
   }
 
   function memberDrawer(id) {
@@ -1289,60 +1544,75 @@
     if (m.__error) return drawer('', '<div class="h2">' + esc(u.name || '') + '</div>', errBox(m));
     var p = m.performance;
     var week = p.avgThisWeekMs, month = p.avg30dMs;
-    return drawer('', '<div class="row gap12">' + av(id, 64) + '<div><div class="h2">' + esc(m.name) + '</div><div class="small">' + esc(m.email) + '</div><span class="badge nodot b-blue" style="margin-top:6px">' + m.role.toUpperCase() + '</span></div></div>',
+    return drawer('', '<div class="row gap12">' + av(id, 64) + '<div><div class="h2">' + esc(m.name) + '</div><div class="small">' + esc(m.email) + '</div><span class="badge nodot b-blue" style="margin-top:6px">' + cap(m.role) + '</span></div></div>',
       '<div class="label">Response performance</div><dl class="kv" style="grid-template-columns:1fr auto"><dt>Avg response this week</dt><dd class="' + (week != null && month != null && week <= month ? 'green' : week != null ? 'red' : '') + '"><b>' + dur(week, true) + '</b></dd><dt>30-day average</dt><dd>' + dur(month, true) + '</dd><dt>Acknowledgment rate</dt><dd>' + (p.acknowledgmentRate == null ? '—' : Math.round(p.acknowledgmentRate * 100) + '%') + '</dd><dt>SLA breaches this week</dt><dd class="' + (p.breachesThisWeek ? 'red' : 'green') + '">' + p.breachesThisWeek + '</dd><dt>Fastest response this week</dt><dd class="green">' + dur(p.fastestThisWeekMs, true) + '</dd></dl>' +
       '<div class="label" style="margin-top:24px">Active campaigns</div><div class="row wrap" style="margin-top:8px">' + (m.campaigns.length ? m.campaigns.map(function (c) { return '<a class="chip chip-blue" href="#/campaigns/' + c.id + '/overview" data-link>' + esc(c.name) + '</a>'; }).join('') : '<span class="small">None</span>') + '</div>' +
       '<div class="label" style="margin-top:24px">Recent activity</div>' + (m.recentActivity.length ? m.recentActivity.map(function (a) { return '<div class="log"><span class="mono">' + clock(ms(a.at)) + '</span><span>' + esc(a.description) + '</span></div>'; }).join('') : '<div class="small">No activity yet.</div>') +
-      (isOwner() && m.role !== 'owner' ? '<div class="row" style="margin-top:24px"><button class="btn btn-ghost" data-act="editRole" data-id="' + id + '">Edit Role</button><button class="btn btn-danger" data-act="removeMember" data-id="' + id + '">Remove Member</button></div>' : ''));
+      (isOwner() && m.role !== 'owner' ? '<div class="row" style="margin-top:24px"><button class="btn btn-ghost" data-act="editRole" data-id="' + id + '">Edit role</button><button class="btn btn-danger" data-act="removeMember" data-id="' + id + '">Remove member</button></div>' : ''));
   }
 
-  // ---------------------------------------------------------------- AI chat (Screen 14)
-  function chatPanel() {
+  // ---------------------------------------------------------------- Ask Camplo (desktop: Z4 slot · mobile: full screen)
+  function chatInner() {
     var h = C['chat'];
+    var phone = isPhone();
     var msgs = '';
-    if (!h) msgs = '<div class="investigating"><div class="brain-ico think" style="width:24px;height:24px">' + ic('brain', 13) + '</div>Loading conversation…</div>';
-    else if (h.__error) msgs = h.__status === 403 ? '<div class="card"><div class="small">AI Chat is available on Growth.</div><div style="margin-top:10px">' + planChip('growth') + '</div></div>' : errBox(h);
+    if (!h) msgs = '<div class="investigating"><span class="spinner"></span>Loading conversation…</div>';
+    else if (h.__error) msgs = h.__status === 403 ? '<div class="t-body">Ask Camplo is available on Growth.</div><div class="small">' + planChip('growth') + '</div>' : errBox(h);
     else {
       var lastDay = '';
       h.messages.forEach(function (m) {
         var d = dayLabel(ms(m.createdAt));
         if (d !== lastDay) { msgs += '<div class="date-sep">' + d + '</div>'; lastDay = d; }
-        msgs += m.role === 'user' ? '<div class="msg-u">' + esc(m.content) + '</div>' : '<div class="msg-a">' + ic('brain', 18) + '<div>' + md(m.content) + '</div></div>';
+        msgs += m.role === 'user' ? '<div class="msg-u">' + esc(m.content) + '</div>'
+          : '<div class="msg-a"><div>' + md(m.content) + '</div>' + (m.sources && m.sources.length ? '<div class="cites">' + m.sources.map(function (s) { return '<span class="chip">' + esc(s) + '</span>'; }).join('') + '</div>' : '') + '</div>';
       });
-      if (S.chatPending) msgs += '<div class="investigating"><div class="brain-ico think" style="width:24px;height:24px">' + ic('brain', 13) + '</div>Investigating your campaigns…</div>';
-      if (!h.messages.length) {
-        var sugg = C['chat:sugg'] || [];
-        msgs += '<div class="col gap12" style="margin-top:8px">' + sugg.map(function (p) { return '<button class="prompt-chip" data-act="ask" data-q="' + esc(p) + '">' + esc(p) + '</button>'; }).join('') + '</div>';
-      }
-      if (h.capacity && h.capacity.limitReached) msgs += '<div class="banner amber">You\'ve reached the advanced intelligence included in your plan. Continue with standard intelligence, <a href="#" data-act="upgrade" data-plan="watchtower">upgrade your plan</a>, or <a href="#/settings/ai" data-link>connect your own API key</a>.</div>';
-      else if (h.capacity && h.capacity.warning) msgs += '<div class="banner amber">You\'re approaching your plan\'s advanced intelligence limit.</div>';
+      if (S.chatPending) msgs += '<div class="investigating"><span class="spinner"></span>Looking at your campaigns…</div>';
+      var sugg = C['chat:sugg'] || [];
+      if (!h.messages.length && sugg.length) msgs = '<div class="' + (phone ? 'msugg' : 'sugg') + '">' + sugg.map(function (p) { return '<button class="prompt-chip" data-act="ask" data-q="' + esc(p) + '">' + esc(p) + '</button>'; }).join('') + '</div>' + msgs;
+      if (h.capacity && h.capacity.limitReached) msgs += '<div class="banner amber">You\'ve reached the advanced intelligence in your plan. Standard intelligence continues. <a href="#/settings/ai">Connect your own key</a></div>';
     }
-    var depths = [['Economy', 'fast, lower capacity usage'], ['Standard', 'balanced'], ['Deep', 'stronger reasoning'], ['Frontier', 'highest intelligence']];
+    var depths = [['Economy', 'fast'], ['Standard', 'balanced'], ['Deep', 'stronger reasoning'], ['Frontier', 'highest']];
     var limit = h && h.capacity && h.capacity.limitReached;
-    var depthOk = h && h.depthSelector;
-    return '<aside class="drawer w400" id="chatPanel"><div class="drawer-head"><div class="row gap12"><div class="brain-ico">' + ic('brain', 18) + '</div><div><div class="h3">Camplo Intelligence</div><div class="ts italic">Aware of everything in your workspace</div></div></div><div class="row"><button class="close tip" data-tip="Clear conversation" data-act="clearChat">' + ic('more', 16) + '</button><button class="close" data-act="close">' + ic('x', 18) + '</button></div></div>' +
-      '<div class="chat" id="chatScroll">' + msgs + '</div>' +
-      (h && !h.__error ? '<div class="chat-input">' + (depthOk ? '<button class="linkbtn" style="align-self:flex-start;font-size:12px;color:var(--text-muted)" data-act="depth">' + (S.depthOpen ? '▾' : '▸') + ' Choose depth · ' + S.depth + '</button>' : '') +
-        (S.depthOpen && depthOk ? '<div class="radio-group">' + depths.map(function (d) { var dis = limit && (d[0] === 'Deep' || d[0] === 'Frontier'); return '<span class="radio ' + (S.depth === d[0] ? 'on' : '') + '" ' + (dis ? 'style="opacity:.4" title="Advanced intelligence limit reached for this period."' : 'data-act="setDepth" data-v="' + d[0] + '"') + ' ><i></i>' + d[0] + '</span>'; }).join('') + '</div>' + (S.depth === 'Deep' || S.depth === 'Frontier' ? '<div class="ts italic">Uses more AI capacity</div>' : '') : '') +
-        '<div class="chat-box"><textarea class="input" id="chatInput" placeholder="Ask Camplo anything..." rows="2" ' + (S.chatPending ? 'disabled' : '') + '></textarea><button class="send" id="chatSend" data-act="send" disabled aria-label="Send">' + ic('send', 16) + '</button></div></div>' : '') + '</aside>';
+    var depthOk = h && h.depthSelector && !phone;
+    var head = phone
+      ? '<div class="aip-head">' + ic('brain', 18) + '<span class="t-title-2 grow">Ask Camplo</span><button class="ghost-x" style="margin:0" data-act="closeChat" aria-label="Close">' + ic('x', 18) + '</button></div>'
+      : '<div class="aip-head">' + ic('brain', 18) + '<span class="t-title-2 grow">Ask Camplo</span><button class="close tip" data-tip="Clear conversation" data-act="clearChat">' + ic('more', 16) + '</button><button class="btn btn-ghost btn-sm" data-act="closeChat" data-v="dock">Dock ' + ic('dock', 13) + '</button><button class="close" data-act="closeChat" aria-label="Close">' + ic('x', 16) + '</button></div>';
+    return '<div class="aip" id="chatPanel">' + head + '<div class="chat" id="chatScroll">' + msgs + '</div>' +
+      (h && !h.__error ? '<div class="chat-input">' + (depthOk ? '<button class="linkbtn" style="align-self:flex-start;font-size:12px;color:var(--text-tertiary)" data-act="depth">Depth · ' + S.depth + '</button>' : '') +
+        (S.depthOpen && depthOk ? '<div class="radio-group">' + depths.map(function (d) { var dis = limit && (d[0] === 'Deep' || d[0] === 'Frontier'); return '<span class="radio ' + (S.depth === d[0] ? 'on' : '') + '" ' + (dis ? 'style="opacity:.4"' : 'data-act="setDepth" data-v="' + d[0] + '"') + '><i></i>' + d[0] + '</span>'; }).join('') + '</div>' : '') +
+        '<div class="chat-box"><textarea class="input" id="chatInput" placeholder="Ask about your campaigns…" rows="1" ' + (S.chatPending ? 'disabled' : '') + '></textarea><button class="send" id="chatSend" data-act="send" disabled aria-label="Send">' + ic('send', 16) + (S.hwKeyboard || !phone ? '<span class="mono" style="color:var(--text-quaternary)">⏎</span>' : '') + '</button></div></div>' : '') + '</div>';
   }
   function refreshChat() {
-    if (!S.chatOpen) return;
     var draft = document.getElementById('chatInput');
     var val = draft ? draft.value : '';
-    overlay.innerHTML = brandify('<div class="scrim" data-act="close" style="background:rgba(5,5,8,0.3)"></div>' + chatPanel());
+    var hadFocus = draft && document.activeElement === draft;
+    if (!isPhone()) {
+      var z4 = document.getElementById('z4');
+      if (!S.ai || !z4) return;
+      z4.innerHTML = brandify(chatInner());
+    } else {
+      if (!S.chatOpen) return;
+      overlay.innerHTML = brandify('<div class="mfull">' + chatInner() + '</div>');
+    }
     var sc = document.getElementById('chatScroll'); if (sc) sc.scrollTop = sc.scrollHeight;
     var inp = document.getElementById('chatInput');
-    if (inp) { inp.value = val; document.getElementById('chatSend').disabled = !val.trim(); if (window.innerWidth > 900 && !S.chatPending) inp.focus(); }
+    if (inp) { inp.value = val; document.getElementById('chatSend').disabled = !val.trim(); if ((hadFocus || !isPhone()) && !S.chatPending) inp.focus(); }
   }
+  function loadChat() {
+    if (C['chat']) return;
+    api('/chat/history?limit=100').then(function (h) { C['chat'] = Object.assign({}, h, { messages: list(h) }); return api('/chat/suggestions').then(function (s) { C['chat:sugg'] = s; }, function () {}); }, function (e) { C['chat'] = { __error: e.message, __status: e.status }; })
+      .then(function () { refreshChat(); });
+  }
+  /** Desktop: open in Zone 4's slot, remembering whether the live panel was open. Phone: full screen. */
   function openChat() {
-    S.chatOpen = true; liveDrawer = null;
-    document.addEventListener('keydown', escClose);
-    if (!C['chat']) {
-      api('/chat/history?limit=100').then(function (h) { C['chat'] = Object.assign({}, h, { messages: list(h) }); if (!C['chat'].messages.length) return api('/chat/suggestions').then(function (s) { C['chat:sugg'] = s; }); }, function (e) { C['chat'] = { __error: e.message, __status: e.status }; })
-        .then(function () { refreshChat(); });
-    }
-    refreshChat();
+    loadChat();
+    if (isPhone()) { S.chatOpen = true; document.addEventListener('keydown', escClose); refreshChat(); return; }
+    if (S.ai) { var i = document.getElementById('chatInput'); if (i) i.focus(); return; }
+    S.ai = true; render(true); refreshChat();
+  }
+  function closeChat() {
+    if (isPhone()) { closeOverlay(); return; }
+    S.ai = false; render(true);
   }
   function ask(q) {
     q = (q || '').trim();
@@ -1364,7 +1634,7 @@
       '<div class="field"><label>Description</label><textarea class="input" id="ncDesc" placeholder="What is this campaign, and what does success look like?"></textarea></div>' +
       '<div class="form-grid"><div class="field"><label>Owner</label><input class="input" value="' + esc(D.me.name) + '" disabled /></div><div class="field"><label>Start date</label><input class="input" type="date" id="ncDate" value="' + new Date().toISOString().slice(0, 10) + '" /></div></div>' +
       (planOk('growth') ? '<div class="form-grid"><div class="field"><label>Total budget (USD, optional)</label><input class="input" id="ncBudget" type="number" min="0" step="0.01" placeholder="$0" /></div><div class="field"><label>Alert when CPL exceeds (USD, optional)</label><input class="input" id="ncCpl" type="number" min="0" step="0.01" placeholder="e.g. 25" /></div></div>' : '') + '</div>',
-      '<button class="btn btn-ghost" data-act="close">Cancel</button><button class="btn btn-primary" data-act="createCampaign">Create Campaign</button>');
+      '<button class="btn btn-ghost" data-act="close">Cancel</button><button class="btn btn-primary" data-act="createCampaign">Create campaign</button>');
   }
   function uploadModal() {
     var step = S.uploadStep;
@@ -1378,7 +1648,7 @@
     } else {
       var p = byId(D.pages, S.uploadId);
       body = '<div class="empty" style="padding:24px"><div class="check-big">' + ic('check', 28) + '</div><div class="h">Page deployed</div>' + (p ? '<p class="mono">' + esc(p.url) + '</p><p class="small">Its signed webhook is live. Camplo watches the first 72 hours closely.</p>' : '') + '</div>';
-      foot = (p ? '<a class="btn btn-ghost" href="' + esc(p.url) + '" target="_blank" rel="noopener">View Page</a><button class="btn btn-primary" data-act="closeGo" data-v="' + (p.camp ? 'campaigns/' + p.camp + '/pages' : 'pages') + '">' + (p.camp ? 'Go to Campaign' : 'Go to Pages') + '</button>' : '<button class="btn btn-primary" data-act="close">Done</button>');
+      foot = (p ? '<a class="btn btn-ghost" href="' + esc(p.url) + '" target="_blank" rel="noopener">View page</a><button class="btn btn-primary" data-act="closeGo" data-v="' + (p.camp ? 'campaigns/' + p.camp + '/pages' : 'pages') + '">' + (p.camp ? 'Go to Campaign' : 'Go to Pages') + '</button>' : '<button class="btn btn-primary" data-act="close">Done</button>');
     }
     return modal(S.redeployId ? 'Upload new version' : 'Upload a new page', steps + body, foot);
   }
@@ -1475,6 +1745,8 @@
   document.addEventListener('focusout', function (e) { if (e.target.id === 'searchInput') setTimeout(function () { var b = document.getElementById('searchBox'); if (b) b.remove(); }, 180); });
   document.addEventListener('keydown', function (e) {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { var s = document.getElementById('searchInput'); if (s) { e.preventDefault(); s.focus(); } }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j' && D && !isPhone()) { e.preventDefault(); if (S.ai) closeChat(); else openChat(); }
+    if (e.key === 'Enter' && !e.shiftKey && e.target.id === 'chatInput' && !isPhone()) { e.preventDefault(); ask(e.target.value); return; }
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       if (e.target.id === 'noteInput') document.getElementById('postNote').click();
       if (e.target.id === 'chatInput') ask(e.target.value);
@@ -1513,7 +1785,7 @@
       if (data.p1 !== data.p2) { err('Passwords do not match.'); return; }
       api('/auth/reset-password', { method: 'POST', body: { token: data.token, newPassword: data.p1 } }).then(function () { S.resetDone = true; render(); }, function (x) { err(x.message); });
     } else if (kind === 'accept') {
-      api('/team/invitations/accept', { method: 'POST', body: { token: data.token, password: data.password, name: data.name || undefined } }).then(function () { D = null; go('dashboard'); }, function (x) { err(x.message); });
+      api('/team/invitations/accept', { method: 'POST', body: { token: data.token, password: data.password, name: data.name || undefined } }).then(function () { D = null; go('home'); }, function (x) { err(x.message); });
     }
   });
 
@@ -1584,6 +1856,15 @@
 
   function reauthAfterMutation(p, msg) { return p.then(function (r) { if (msg) toast(msg); reload(true); return r; }, function (e) { fail(e); throw e; }); }
 
+  // Mobile: any link or route into a desktop surface ends at the notice sheet.
+  document.addEventListener('click', function (e) {
+    if (!isPhone() || !D) return;
+    var a = e.target.closest('a[href^="#/"],[data-go]');
+    if (!a || a.closest('.mtabs')) return;
+    var dest = (a.getAttribute('data-go') || a.getAttribute('href').slice(2)).split(/[/?]/)[0];
+    if (dest === 'feed' || dest === 'notes' || PUBLIC[dest]) return;
+    e.preventDefault(); e.stopImmediatePropagation(); noticeSheet();
+  }, true);
   document.addEventListener('click', function (e) {
     var el = e.target.closest('[data-act],[data-go],[data-cmd],a[data-link]');
     if (!el) return;
@@ -1599,15 +1880,39 @@
       case 'close': closeOverlay(); liveDrawer = null; break;
       case 'closeGo': closeOverlay(); go(v); break;
       case 'theme':
-        var light = document.documentElement.getAttribute('data-theme') !== 'light';
+        var light = isDark();
         document.documentElement.setAttribute('data-theme', light ? 'light' : 'dark'); store('camplo-theme', light ? 'light' : 'dark');
         api('/auth/me', { method: 'PATCH', body: { theme: light ? 'light' : 'dark' } }).catch(function () {});
-        var dk = document.querySelector('.dock'); if (dk) dk.outerHTML = dock();
-        if (route().parts[0] === 'settings') render(true);
+        if (overlay.querySelector('.msheet')) accountSheet();
+        render(true);
         break;
       case 'hideStack': S.stackBannerHidden = true; render(true); break;
       case 'fillDemo': S.demo = true; render(); break;
       case 'chat': openChat(); break;
+      case 'closeChat': closeChat(); break;
+      case 'z2': S.z2c = !S.z2c; store('camplo-z2', S.z2c ? '1' : '0'); document.querySelector('.z2wrap').classList.toggle('collapsed', S.z2c); el.textContent = S.z2c ? '▶' : '◀'; break;
+      case 'dock': S.z4 = 'docked'; store('camplo-z4', 'docked'); render(true); break;
+      case 'undock': S.z4 = 'open'; store('camplo-z4', 'open'); render(true); break;
+      case 'allFlags': S.allFlags = true; render(true); break;
+      case 'archiveNote':
+        var dc = document.querySelector('.deck .dc[data-note="' + id + '"]');
+        if (dc) dc.classList.add('out');
+        closeOverlay();
+        api('/team-notes/' + id + '/archive', { method: 'POST' }).then(function () { var t = byId(D.teamNotes, id); if (t) { t.archived = true; t.unread = false; } setTimeout(function () { render(true); }, dc ? 200 : 0); toast('Archived'); }, fail);
+        break;
+      case 'mbannerX': sessionSet('camplo-mbanner', '1'); var mb = document.getElementById('mbanner'); if (mb) { mb.classList.add('gone'); setTimeout(function () { mb.remove(); }, 200); } break;
+      case 'mtop': window.scrollTo({ top: 0, behavior: 'smooth' }); break;
+      case 'mnotifs': mNotifications(); break;
+      case 'maccount': accountSheet(); break;
+      case 'notice': noticeSheet(); break;
+      case 'mNotesMore': S.mNotesAll = true; render(true); break;
+      case 'mReadAll': api('/notifications/all/read', { method: 'POST' }).then(function () { D.notifs.notifications.forEach(function (x) { x.read = true; }); D.notifs.unreadCount = 0; mNotifications(); }, fail); break;
+      case 'mOpenNotif':
+        api('/notifications/' + id + '/read', { method: 'POST' }).then(function () { reload(); });
+        if (v === 'team_note') { S.mNotesTab = 'mine'; closeOverlay(); go('notes'); }
+        else if (v === 'insight') { closeOverlay(); go('feed'); }
+        else noticeSheet();
+        break;
       case 'ask': ask(el.getAttribute('data-q')); break;
       case 'send': ask(document.getElementById('chatInput').value); break;
       case 'depth': S.depthOpen = !S.depthOpen; refreshChat(); break;
@@ -1618,7 +1923,7 @@
       case 'dismissBrief': S.briefDismissed = true; store('camplo-brief', new Date().toDateString()); render(true); break;
       case 'insight':
         var ins = byId(D.insights, id);
-        openOverlay(modal(ins.priority ? '<span class="red">Priority Flag</span>' : 'Insight', '<div style="font:600 18px/1.4 var(--f-display)">' + esc(ins.obs) + '</div><p class="small" style="font-size:14px;line-height:1.7">' + esc(ins.ev || '') + '</p><div class="row" style="margin-top:16px">' + (ins.tag ? '<span class="chip chip-blue">' + esc(ins.tag) + '</span>' : '') + '<span class="ts">' + new Date(ins.t).toLocaleString('en-GB') + '</span></div>', ins.camp ? '<button class="btn btn-ghost" data-act="close">Close</button><button class="btn btn-primary" data-act="closeGo" data-v="campaigns/' + ins.camp + '/insights">Open campaign insights</button>' : ''));
+        openOverlay(modal(ins.priority ? '<span class="red">Priority flag</span>' : 'Insight', '<div style="font:600 18px/1.4 var(--f-display)">' + esc(ins.obs) + '</div><p class="small" style="font-size:14px;line-height:1.7">' + esc(ins.ev || '') + '</p><div class="row" style="margin-top:16px">' + (ins.tag ? '<span class="chip chip-blue">' + esc(ins.tag) + '</span>' : '') + '<span class="ts">' + new Date(ins.t).toLocaleString('en-GB') + '</span></div>', ins.camp ? '<button class="btn btn-ghost" data-act="close">Close</button><button class="btn btn-primary" data-act="closeGo" data-v="campaigns/' + ins.camp + '/insights">Open campaign insights</button>' : ''));
         break;
       case 'dismissInsight':
         D.insights = D.insights.filter(function (i) { return i.id !== id; }); render(true);
@@ -1779,7 +2084,7 @@
         break;
       case 'deletePage':
         closeOverlay();
-        openOverlay(modal('Delete page', '<p class="small">Leads from this page are kept permanently. Type <b>DELETE</b> to confirm.</p><input class="input" id="delConfirm"/>', '<button class="btn btn-ghost" data-act="close">Cancel</button><button class="btn btn-danger" data-act="confirmDelete" data-id="' + id + '">Confirm Delete</button>'));
+        openOverlay(modal('Delete page', '<p class="small">Leads from this page are kept permanently. Type <b>DELETE</b> to confirm.</p><input class="input" id="delConfirm"/>', '<button class="btn btn-ghost" data-act="close">Cancel</button><button class="btn btn-danger" data-act="confirmDelete" data-id="' + id + '">Confirm delete</button>'));
         break;
       case 'confirmDelete':
         if (document.getElementById('delConfirm').value !== 'DELETE') { document.getElementById('delConfirm').classList.add('err'); break; }
@@ -1792,11 +2097,11 @@
       case 'doMove': reauthAfterMutation(api('/pages/' + id, { method: 'PATCH', body: { campaignId: document.getElementById('mvCamp').value || null } }), 'Page moved').then(closeOverlay, function () {}); break;
       case 'domain':
         closeOverlay();
-        openOverlay(modal('Connect custom domain', '<div class="field"><label>Domain</label><input class="input" id="domName" placeholder="offers.yourbrand.com"/></div><div id="domResult"></div>', '<button class="btn btn-ghost" data-act="close">Close</button><button class="btn btn-primary" data-act="addDomain" data-id="' + id + '">Connect Domain</button>'));
+        openOverlay(modal('Connect custom domain', '<div class="field"><label>Domain</label><input class="input" id="domName" placeholder="offers.yourbrand.com"/></div><div id="domResult"></div>', '<button class="btn btn-ghost" data-act="close">Close</button><button class="btn btn-primary" data-act="addDomain" data-id="' + id + '">Connect domain</button>'));
         break;
       case 'addDomain':
         api('/pages/' + id + '/domain', { method: 'POST', body: { domainName: document.getElementById('domName').value } }).then(function (r) {
-          document.getElementById('domResult').innerHTML = '<div class="card" style="margin-top:16px"><b>Add this one line to your domain settings</b><div class="mono" style="margin-top:8px">' + esc(r.record.name) + ' → CNAME → ' + esc(r.record.value) + '</div><p class="small">Log into your domain registrar → Find DNS Settings → Add a CNAME record → Save → come back here. This usually takes a few minutes, sometimes up to 24 hours.</p><button class="btn btn-ghost btn-sm" data-act="verifyDomain" data-id="' + r.id + '">Verify Now</button></div>';
+          document.getElementById('domResult').innerHTML = '<div class="card" style="margin-top:16px"><b>Add this one line to your domain settings</b><div class="mono" style="margin-top:8px">' + esc(r.record.name) + ' → CNAME → ' + esc(r.record.value) + '</div><p class="small">Log into your domain registrar → Find DNS Settings → Add a CNAME record → Save → come back here. This usually takes a few minutes, sometimes up to 24 hours.</p><button class="btn btn-ghost btn-sm" data-act="verifyDomain" data-id="' + r.id + '">Verify now</button></div>';
         }, fail);
         break;
       case 'verifyDomain':
@@ -1826,7 +2131,7 @@
         var vipIds = Array.prototype.slice.call(document.querySelectorAll('[data-vip].on')).map(function (x) { return x.getAttribute('data-vip'); });
         done = busy(el);
         api('/sla/config', { method: 'PATCH', body: { sla_threshold_minutes: mins, vip_lead_enabled: document.getElementById('vipToggle').classList.contains('on'), vip_sla_threshold_minutes: +document.getElementById('vipMin').value, daily_summary_time: document.getElementById('digestTime').value, vipPages: vipIds } })
-          .then(function (r) { done(); el.classList.add('success'); el.innerHTML = 'Saved ' + ic('check', 13); if (r.warnings && r.warnings.length) toast(r.warnings[0], 'info'); setTimeout(function () { el.classList.remove('success'); el.innerHTML = 'Save Changes'; }, 2000); inval('sla:'); reload(true); }, function (x) { done(); fail(x); });
+          .then(function (r) { done(); el.classList.add('success'); el.innerHTML = 'Saved ' + ic('check', 13); if (r.warnings && r.warnings.length) toast(r.warnings[0], 'info'); setTimeout(function () { el.classList.remove('success'); el.innerHTML = 'Save changes'; }, 2000); inval('sla:'); reload(true); }, function (x) { done(); fail(x); });
         break;
       case 'saveRules':
         var rules = Array.prototype.slice.call(document.querySelectorAll('[data-member]')).map(function (r) { return { id: r.getAttribute('data-member'), notifyChannel: r.querySelector('select').value, notifyEnabled: r.querySelector('.toggle').classList.contains('on') }; });
@@ -1836,7 +2141,7 @@
         var cardEl = el.closest('[data-integration]');
         var chans = Array.prototype.slice.call(cardEl.querySelectorAll('[data-ch]:checked')).map(function (x) { return x.getAttribute('data-ch'); });
         var rr = Array.prototype.slice.call(cardEl.querySelectorAll('[data-rule]')).map(function (r) { return { id: r.getAttribute('data-rule'), thresholdValue: +r.querySelector('input').value, enabled: r.querySelector('.toggle').classList.contains('on'), notificationChannels: chans }; });
-        api('/sla/config/cross-tool', { method: 'PATCH', body: { integrationId: id, rules: rr } }).then(function () { el.classList.add('success'); el.innerHTML = 'Saved ' + ic('check', 13); setTimeout(function () { el.classList.remove('success'); el.innerHTML = 'Save Changes'; }, 1500); }, fail);
+        api('/sla/config/cross-tool', { method: 'PATCH', body: { integrationId: id, rules: rr } }).then(function () { el.classList.add('success'); el.innerHTML = 'Saved ' + ic('check', 13); setTimeout(function () { el.classList.remove('success'); el.innerHTML = 'Save changes'; }, 1500); }, fail);
         break;
       case 'notify':
         done = busy(el);
@@ -1949,7 +2254,7 @@
       case 'openNotif': closeOverlay(); api('/notifications/' + id + '/read', { method: 'POST' }).then(function () { reload(); }); if (v) go(v.replace(/^\//, '')); break;
       case 'usermenu':
         popover('<div class="row gap12" style="padding:10px 12px;border-bottom:1px solid var(--border-subtle);margin-bottom:4px"><span class="avatar s40">' + avatarInner(D.me) + '</span><div><b>' + esc(D.me.name) + '</b><div class="ts">' + esc(D.me.email) + '</div></div></div>' +
-          '<div class="menu-item" data-go="settings/profile">Profile &amp; picture</div><div class="menu-item" data-go="me">My Performance</div><div class="menu-item" data-go="settings">Settings</div>' +
+          '<div class="menu-item" data-go="settings/profile">Profile &amp; picture</div><div class="menu-item" data-go="me">My performance</div><div class="menu-item" data-go="settings">Settings</div>' +
           (isOwner() ? '<div class="menu-item" data-go="settings/subscription">Subscription: ' + cap(D.plan) + ' <span class="chip chip-plan" style="margin-left:auto">Manage</span></div>' : '<div class="menu-item" style="cursor:default;color:var(--text-muted)">Plan: ' + cap(D.plan) + '</div>') +
           '<div class="menu-item" data-act="shortcuts">Keyboard shortcuts</div>' +
           '<a class="menu-item" href="/docs/" target="_blank" rel="noopener" style="display:block;color:inherit;text-decoration:none">Help &amp; docs</a>' + '<div style="height:1px;background:var(--border-subtle);margin:4px 0"></div><div class="menu-item" style="color:var(--status-red)" data-act="logout">Sign out</div>', el, 260);
@@ -2016,7 +2321,7 @@
         api('/leads/acknowledge', { method: 'POST', body: { token: v } }).then(function (r) { C['ack:' + v] = r; render(true); }, function (x) { done(); fail(x); });
         break;
       case 'invite':
-        openOverlay(modal('Invite team member', '<div class="col gap16"><div class="field"><label>Email</label><input class="input" id="invEmail" type="email" placeholder="teammate@company.com" /><span class="errmsg hidden" id="invErr"></span></div><div class="field"><label>Role</label><select class="select" id="invRole"><option value="member">Member</option><option value="admin">Admin</option></select></div><div class="ts">They get an email with a link to accept. Invitations expire after 7 days.</div></div>', '<button class="btn btn-ghost" data-act="close">Cancel</button><button class="btn btn-primary" data-act="sendInvite">Send Invite</button>'));
+        openOverlay(modal('Invite team member', '<div class="col gap16"><div class="field"><label>Email</label><input class="input" id="invEmail" type="email" placeholder="teammate@company.com" /><span class="errmsg hidden" id="invErr"></span></div><div class="field"><label>Role</label><select class="select" id="invRole"><option value="member">Member</option><option value="admin">Admin</option></select></div><div class="ts">They get an email with a link to accept. Invitations expire after 7 days.</div></div>', '<button class="btn btn-ghost" data-act="close">Cancel</button><button class="btn btn-primary" data-act="sendInvite">Send invite</button>'));
         break;
       case 'sendInvite':
         var em = document.getElementById('invEmail'), ie = document.getElementById('invErr');
@@ -2061,7 +2366,7 @@
         done = busy(el);
         api('/workspace', { method: 'PATCH', body: { name: document.getElementById('obName').value, teamSize: document.getElementById('obSize').value, hasMarketingStack: document.getElementById('obStack').checked, stackCheckCompleted: true } }).then(function () { return loadCore(); }).then(function () { go('onboarding/2'); }, function (x) { done(); fail(x); });
         break;
-      case 'finishSetup': api('/workspace', { method: 'PATCH', body: { setupComplete: true } }).then(function () { return loadCore(); }).then(function () { connectRT(); go('dashboard'); }, fail); break;
+      case 'finishSetup': api('/workspace', { method: 'PATCH', body: { setupComplete: true } }).then(function () { return loadCore(); }).then(function () { connectRT(); go('home'); }, fail); break;
     }
   });
 

@@ -102,7 +102,7 @@ async function hydrateTeamNotes(ctx: AuthedContext, rows: Array<typeof teamNotes
       recipients: rs.map((x) => ({ userId: x.r.userId, name: x.name, readAt: x.r.readAt, acknowledgedAt: x.r.acknowledgedAt })),
       attachment: t.attachmentType ? { type: t.attachmentType, id: t.attachmentId, name: lead?.name ?? campNames.get(t.attachmentId!) ?? null, campaignId: lead?.cid ?? null } : null,
       deadline: t.timeBoundDeadline, deadlineStatus: t.timeBoundStatus,
-      addressedToMe: !!mine, unread: !!mine && !mine.r.readAt, canAcknowledge: !!mine && t.timeBoundStatus === 'pending',
+      addressedToMe: !!mine, unread: !!mine && !mine.r.readAt, archived: !!mine?.r.archivedAt, canAcknowledge: !!mine && t.timeBoundStatus === 'pending',
       approaching: t.timeBoundStatus === 'pending' && !!t.timeBoundDeadline && t.timeBoundDeadline.getTime() - now < HOUR,
       editable, editableUntil: editable ? new Date(t.createdAt.getTime() + EDIT_WINDOW_MS) : null,
     };
@@ -172,6 +172,14 @@ async function recipientRow(ctx: AuthedContext, id: string) {
 export async function markTeamNoteRead(ctx: AuthedContext, id: string) {
   const r = await recipientRow(ctx, id);
   if (!r.readAt) await ctx.db.update(teamNoteRecipients).set({ readAt: new Date() }).where(eq(teamNoteRecipients.id, r.id));
+  return { ok: true };
+}
+
+/** The recipient files a note away from "Notes addressed to you". Notes themselves are never deleted. */
+export async function archiveTeamNote(ctx: AuthedContext, id: string) {
+  const r = await recipientRow(ctx, id);
+  const now = new Date();
+  await ctx.db.update(teamNoteRecipients).set({ archivedAt: now, readAt: r.readAt ?? now }).where(eq(teamNoteRecipients.id, r.id));
   return { ok: true };
 }
 

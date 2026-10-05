@@ -242,6 +242,7 @@ const teamNoteRoutes = {
   })).handler(({ input, context }) => note.createTeamNote(context, input)),
   edit: authed.route(r('PATCH', '/team-notes/{id}')).input(z.object({ id, content: z.string().min(1).max(5000) })).handler(({ input, context }) => note.editTeamNote(context, input.id, input.content)),
   read: authed.route(r('POST', '/team-notes/{id}/read')).input(idIn).handler(({ input, context }) => note.markTeamNoteRead(context, input.id)),
+  archive: authed.route(r('POST', '/team-notes/{id}/archive')).input(idIn).handler(({ input, context }) => note.archiveTeamNote(context, input.id)),
   acknowledge: authed.route(r('POST', '/team-notes/{id}/acknowledge')).input(idIn).handler(({ input, context }) => note.acknowledgeTeamNote(context, input.id)),
 };
 

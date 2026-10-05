@@ -106,7 +106,7 @@ export async function chatHistory(ctx: AuthedContext) {
     .where(eq(chatMessages.tenantId, ctx.tenantId)).orderBy(asc(chatMessages.createdAt)).limit(500);
   const usage = await advancedUsage(ctx.db, ctx.tenantId, ctx.plan);
   return {
-    messages: rows.map((r) => ({ id: r.m.id, role: r.m.role, content: r.m.content, author: r.name, workload: r.m.workloadLevel, createdAt: r.m.createdAt })),
+    messages: rows.map((r) => ({ id: r.m.id, role: r.m.role, content: r.m.content, author: r.name, workload: r.m.workloadLevel, sources: r.m.sources ?? [], createdAt: r.m.createdAt })),
     capacity: { advancedUsage: Math.min(1, usage), warning: usage >= 0.8 && usage < 1, limitReached: usage >= 1 },
     depthSelector: hasFeature(ctx.plan, 'depth_selector'),
   };
@@ -126,8 +126,8 @@ export async function chatMessage(ctx: AuthedContext, content: string, depth: De
   });
   // Retain after each response: operational facts and stated preferences only (never blocks the reply).
   if (res.kind === 'work') void learnFromChat(ctx.db, { tenantId: ctx.tenantId, plan: ctx.plan, userName: ctx.user.name, question: text, answer: res.answer, campaignId: res.campaignId }).catch(() => undefined);
-  const [msg] = await ctx.db.insert(chatMessages).values({ tenantId: ctx.tenantId, role: 'assistant', content: res.answer, workloadLevel: res.workload }).returning();
-  return { id: msg.id, role: 'assistant' as const, content: res.answer, workload: res.workload, investigated: res.investigated, workers: res.workers, createdAt: msg.createdAt };
+  const [msg] = await ctx.db.insert(chatMessages).values({ tenantId: ctx.tenantId, role: 'assistant', content: res.answer, workloadLevel: res.workload, sources: res.sources }).returning();
+  return { id: msg.id, role: 'assistant' as const, content: res.answer, workload: res.workload, investigated: res.investigated, workers: res.workers, sources: res.sources, createdAt: msg.createdAt };
 }
 
 export async function chatSuggestions(ctx: AuthedContext) {

@@ -203,7 +203,26 @@ const graph = new StateGraph(State)
   .addEdge('synthesize', END)
   .compile();
 
-export interface AgentAnswer { answer: string; workload: Workload; investigated: boolean; workers: Array<{ capability: Capability; status: string }> }
+export interface AgentAnswer { answer: string; workload: Workload; investigated: boolean; workers: Array<{ capability: Capability; status: string }>; sources: string[] }
+
+/** Citation chips: name the data an answer drew on, in plain words ("7 overdue leads", "2 webhooks offline"). */
+export function sourcesFor(s: Pick<S, 'kind' | 'snapshot' | 'memories' | 'campaignId' | 'workerResults'>): string[] {
+  if (s.kind !== 'work' || !s.snapshot) return [];
+  const snap = s.snapshot;
+  const out: string[] = [];
+  const od = snap.leads.unresponded.filter((l) => l.overdue).length;
+  const off = snap.webhooks.filter((w) => w.webhook === 'offline').length;
+  const camp = (snap.campaigns as Campaign[]).find((c) => c.id === s.campaignId);
+  if (camp) out.push(camp.name);
+  else out.push(`${snap.campaigns.length} campaign${snap.campaigns.length === 1 ? '' : 's'}`);
+  out.push(`${od} overdue lead${od === 1 ? '' : 's'}`);
+  if (off) out.push(`${off} webhook${off === 1 ? '' : 's'} offline`);
+  if (s.memories?.length) out.push(`${Math.min(12, s.memories.length)} memories`);
+  for (const w of s.workerResults ?? []) out.push(w.capability.replace(/_/g, ' '));
+  const connected = Object.entries(snap.data_sources).filter(([, v]) => v).map(([k]) => k);
+  if (connected.length) out.push(connected.slice(0, 2).join(', ').replace(/_/g, ' '));
+  return out.slice(0, 6);
+}
 
 export async function askAgent(p: { db: DB; tenantId: string; plan: Plan; question: string; depth?: Depth; history?: Array<{ role: 'user' | 'assistant'; content: string }>; user?: CurrentUser }): Promise<AgentAnswer & { campaignId: string | null; kind: ConversationType }> {
   const out = await graph.invoke({
@@ -211,5 +230,5 @@ export async function askAgent(p: { db: DB; tenantId: string; plan: Plan; questi
     snapshot: null, memories: [], campaignId: null, capabilities: [], workerResults: [], answer: '', workload: 'standard', investigated: false,
     user: p.user ?? { name: '', role: 'member', canAssign: false }, kind: 'work', mentalModel: null,
   });
-  return { answer: out.answer, workload: out.workload, investigated: out.investigated, workers: (out.workerResults ?? []).map((w) => ({ capability: w.capability, status: w.status })), campaignId: out.campaignId, kind: out.kind };
+  return { answer: out.answer, workload: out.workload, investigated: out.investigated, workers: (out.workerResults ?? []).map((w) => ({ capability: w.capability, status: w.status })), campaignId: out.campaignId, kind: out.kind, sources: sourcesFor(out) };
 }

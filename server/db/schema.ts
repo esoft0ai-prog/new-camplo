@@ -380,6 +380,7 @@ export const teamNoteRecipients = pgTable('team_note_recipients', {
   userId: uuid('user_id').notNull().references(() => users.id),
   readAt: ts('read_at'),
   acknowledgedAt: ts('acknowledged_at'),
+  archivedAt: ts('archived_at'), // recipient filed it away from "Notes addressed to you"
 }, (t) => [index('idx_tnr_note').on(t.teamNoteId), index('idx_tnr_user').on(t.userId, t.tenantId)]);
 
 // ---------- 19. insights ----------
@@ -529,6 +530,7 @@ export const chatMessages = pgTable('chat_messages', {
   role: chatRole('role').notNull(),
   content: text('content').notNull(),
   workloadLevel: workloadLevel('workload_level'),
+  sources: jsonb('sources').$type<string[]>(), // citation chips: the data an answer drew on
   createdAt: ts('created_at').notNull().defaultNow(),
 }, (t) => [index('idx_chat_tenant').on(t.tenantId, t.createdAt)]);
 

@@ -79,3 +79,33 @@ describe('briefing', () => {
     expect(r.body.nudge).toBe(r.body.urgency[0]);
   });
 });
+
+describe('citation chips', () => {
+  it('work answers name the data they drew on; small talk carries none', async () => {
+    const r = await owner.post('/api/chat/message').send({ content: 'Which campaign needs attention most?' });
+    expect(r.status).toBe(200);
+    expect(r.body.sources.some((x: string) => /overdue lead/.test(x))).toBe(true);
+    expect((await owner.post('/api/chat/message').send({ content: 'thanks!' })).body.sources).toEqual([]);
+    const hist = await owner.get('/api/chat/history?limit=100');
+    const last = hist.body.data.filter((m: { role: string }) => m.role === 'assistant').at(-2);
+    expect(last.sources.length).toBeGreaterThan(0);
+  });
+});
+
+describe('notes addressed to me', () => {
+  it('a recipient can archive a note; it stays in the record', async () => {
+    const [u] = await db.select().from(s.users).where(and(eq(s.users.tenantId, tenantId), eq(s.users.role, 'admin')));
+    const post = await owner.post('/api/team-notes').send({ content: 'Please check the Lekki brochure page.', recipientIds: [u.id] });
+    expect(post.status, JSON.stringify(post.body)).toBe(200);
+    const a = request.agent(app);
+    await a.post('/api/auth/login').send({ email: u.email, password: DEMO_PASSWORD });
+    const mine = (await a.get('/api/team-notes?addressedTo=me&limit=100')).body.data.find((t: { id: string }) => t.id === post.body.id);
+    expect(mine.archived).toBe(false);
+    expect((await a.post(`/api/team-notes/${post.body.id}/archive`)).status).toBe(200);
+    const after = (await a.get('/api/team-notes?limit=100')).body.data.find((t: { id: string }) => t.id === post.body.id);
+    expect(after.archived).toBe(true);
+    expect(after.unread).toBe(false);
+    // the author is not a recipient, so cannot archive it
+    expect((await owner.post(`/api/team-notes/${post.body.id}/archive`)).status).toBe(403);
+  });
+});
