@@ -22,7 +22,7 @@
   <div class="grp">Intelligence</div>
   <a href="#assistant">The AI assistant</a><a href="#memory">Memory</a><a href="#recommendations">Insights &amp; recommendations</a><a href="#ai-keys">Your own AI keys</a>
   <div class="grp">Workspace</div>
-  <a href="#team">Team, roles &amp; permissions</a><a href="#profile">Profile pictures</a><a href="#integrations">Integrations</a><a href="#billing">Subscription &amp; billing</a><a href="#security">Security &amp; data</a><a href="#faq">FAQ</a>
+  <a href="#team">Team, roles &amp; permissions</a><a href="#profile">Profile pictures</a><a href="#integrations">Integrations</a><a href="#extensions">Extensions: MCP, skills, plugins</a><a href="#billing">Subscription &amp; billing</a><a href="#security">Security &amp; data</a><a href="#faq">FAQ</a>
 </aside>
 
 <main>
@@ -98,7 +98,7 @@
 <p>Notes can be addressed to teammates with a deadline. "For me" shows what's waiting on you; unread notes show a badge.</p>
 
 <h2 id="mobile">On your phone</h2>
-<p>Camplo works in your phone's browser. The bottom bar gives you the Feed and <b>Notes</b> (team notes and notes directed to you, with an unread badge). The floating button opens the AI assistant.</p>
+<p>On a phone, Camplo is for triage. <b>Feed</b> opens with your Morning Brief and every priority flag; <b>Notes</b> has two tabs — <i>For me</i> (notes addressed to you; press and hold one to archive it) and <i>Team notes</i>. The round brain button opens Ask Camplo full screen, and the bell opens your notifications. Campaigns, leads, pages and SLA settings live on the desktop version — tapping anything that belongs there tells you so.</p>
 
 <h2 id="assistant">The AI assistant</h2>
 <p>Open it with <b>Ask Camplo</b>. It has read every number in your workspace — campaigns, leads, SLA timers, pages, connected tools, team notes — and what's happened before. It answers the way a sharp colleague would: the answer first, then why, then at most three things to do.</p>
@@ -139,7 +139,8 @@
 <tr><td>Manage Telegram</td><td>Off</td><td>Off</td></tr>
 <tr><td>Change workspace notifications</td><td>Off</td><td>Off</td></tr>
 <tr><td>Edit workspace details</td><td>Off</td><td>Off</td></tr>
-<tr><td>View the workspace log</td><td>On</td><td>Off</td></tr></table>
+<tr><td>View the workspace log</td><td>On</td><td>Off</td></tr>
+<tr><td>Manage extensions</td><td>Off</td><td>Off</td></tr></table>
 <div class="note"><b>Always owner-only:</b> assigning leads to teammates, changing the plan and billing, changing roles, removing teammates, and deleting campaigns.</div>
 <p>Removing a teammate signs them out everywhere immediately, disconnects their Telegram alerts and returns their open leads to the shared inbox.</p>
 
@@ -161,6 +162,24 @@
 <tr><td>Umami</td><td>Analytics</td><td>Page traffic for conversion checks</td><td>API URL, website ID, API key</td></tr>
 <tr><td>Meta Ads, Google Ads</td><td>Ad platforms</td><td>Spend for CPL (read-only)</td><td>Ad account / customer ID and API credentials</td></tr>
 <tr><td>HubSpot, Salesforce, Slack</td><td colspan="3"><span class="pill">Coming soon</span></td></tr></table>
+
+<h2 id="extensions">Extensions: MCP, skills, plugins</h2>
+<p>Settings → <b>Extensions</b> is where you switch on extras. Camplo decides which extensions exist and which plan includes them; the owner (or a teammate given the <i>Manage extensions</i> permission) chooses what to switch on. Everything that's on shows at the top with how often it's been used and whether it needs attention.</p>
+<table><tr><th>Kind</th><th>What it does</th><th>Plan</th></tr>
+<tr><td><b>Camplo MCP server</b></td><td>Lets your own AI tools — Claude, Cursor, ChatGPT or any MCP client — read your workspace: campaigns, overdue leads, SLA, priority flags and the Morning Brief. Read-only.</td><td>Growth</td></tr>
+<tr><td><b>Other platforms' MCP servers</b></td><td>Linear, GitHub, Stripe or any MCP server. When a question needs their data, the assistant calls their <i>read-only</i> tools and cites them.</td><td>Watchtower</td></tr>
+<tr><td><b>Agent skills</b></td><td>Instruction packs the assistant follows when a question matches: CPL diagnostician, follow-up script writer, client report writer, lead qualification coach, speed-to-lead coach.</td><td>Growth</td></tr>
+<tr><td><b>Plugins</b></td><td>Run inside Camplo: duplicate lead guard, phone number tidy-up (Starter), round-robin assignment and the weekly digest email (Growth).</td><td>Starter / Growth</td></tr></table>
+<h3>Connecting an AI client to Camplo</h3>
+<ol><li>Settings → Extensions → <b>Camplo MCP server</b> → Switch on.</li>
+<li>Press <b>New token</b> and name it after the client. Copy the token — it's shown once.</li>
+<li>Add Camplo to your client as a Streamable HTTP server with the URL shown and the header <code>Authorization: Bearer &lt;token&gt;</code>. Camplo shows a ready-made configuration you can paste.</li></ol>
+<p>Tokens act with the permissions of the teammate who created them; only tokens created by the owner include team response patterns. Revoke a token and the client stops working immediately.</p>
+<h3>How plugins behave</h3>
+<ul><li><b>Phone number tidy-up</b> rewrites new leads' numbers into international format (0803… → +234803…).</li>
+<li><b>Duplicate lead guard</b> adds "Possible duplicate of …" to a new lead's timeline when the same email or phone arrived within your window.</li>
+<li><b>Round-robin assignment</b> gives each new unassigned lead to the next teammate in your list. Only the owner can switch it on or change it, because assigning leads is owner-only.</li>
+<li><b>Weekly digest email</b> sends a one-screen summary every Monday morning to the owner or the whole team.</li></ul>
 
 <h2 id="billing">Subscription &amp; billing</h2>
 <p>The owner manages the plan in <b>Settings → Subscription</b>: see usage against each plan, then upgrade or downgrade in one click. Downgrades are blocked while you're using more than the target plan allows (for example, more campaigns than Starter's 3) — Camplo tells you exactly what to trim. Teammates can see the plan name but can't change it.</p>

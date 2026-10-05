@@ -92,6 +92,19 @@ ADL §5 names are primary; the older names in brackets still work.
 | Developers integrating with Camplo — inbound lead & lifecycle webhooks (payload fields, signing for Camplo/Tally/Typeform/token, responses) and every outbound event with its exact payload | [`public/docs/webhooks.html`](public/docs/webhooks.html), served at **`/docs/webhooks.html`** (linked from Settings → Integrations and Webhooks & API) |
 | Operators | This README |
 
+## Extensions (MCP, skills, plugins)
+
+Code in `server/extensions/`; workspace UI in Settings → Extensions; master control in Super Admin → Extensions.
+
+| Kind | Where | Notes |
+|---|---|---|
+| Camplo MCP server | `POST /api/mcp` (Streamable HTTP, stateless, official `@modelcontextprotocol/sdk`) | Bearer `cmcp_…` tokens per workspace (`mcp_tokens`, hashed). Read-only tools: `list_campaigns`, `get_campaign`, `list_overdue_leads`, `search_leads`, `get_lead`, `sla_status`, `priority_flags`, `morning_brief`, `data_sources`, and `team_patterns` for owner tokens |
+| Other platforms' MCP servers | `mcpClient.ts` | https only, no private hosts, 10s timeout; tools cached on save; only read-only tools (readOnlyHint, or read-style name without destructiveHint) are offered or called. The workspace's own model picks ≤2 calls per question; results enter the context as untrusted data |
+| Agent skills | `assistant.ts` | Trigger phrases select ≤2 enabled skills; their instructions are appended to the chat system prompt and named in the citation chips |
+| Plugins | `plugins.ts` | `lead.received` hooks (phone tidy-up → duplicate guard → round-robin) run inside lead intake; weekly digest runs from the sweep. Failures are recorded on the plugin and in error monitoring, never block intake |
+
+The catalog (`catalog.ts`) defines built-ins; `extension_catalog` stores Super Admin overrides (availability, minimum plan, edited skill text, MCP templates) and custom skills/templates. Workspace state lives in `workspace_extensions` (settings, encrypted secrets, usage). Migration 0006.
+
 ## Error monitoring
 
 Captured automatically, grouped by fingerprint (ids and numbers normalised) into `error_events`, and listed in **Super Admin → Errors** with count, first/last seen, account, route and stack; resolve or reopen from there (a recurrence reopens a resolved group).
@@ -156,7 +169,7 @@ Tables: `sessions` (rotating refresh tokens), `one_time_tokens` (reset/invite/ac
 `workspace_logs`, `page_visits`, `stored_files`, `super_admins`, `platform_settings` (migration 0001; also makes
 `admin_action_log.target_tenant_id` nullable for platform-wide entries).
 Later migrations: 0002 `users.permissions` (per-teammate permission overrides), 0003 `integrations.config` +
-`integrations.secrets_encrypted` (per-tool settings and encrypted credentials), 0004 `error_events` (error monitoring).
+`integrations.secrets_encrypted` (per-tool settings and encrypted credentials), 0004 `error_events` (error monitoring), 0005 `team_note_recipients.archived_at` + `chat_messages.sources`, 0006 extensions (`extension_catalog`, `workspace_extensions`, `mcp_tokens`).
 
 ## ADL delta — how each decision landed
 

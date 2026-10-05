@@ -3,6 +3,7 @@
  * oRPC + Zod and served by the OpenAPI handler under /api.
  * Raw endpoints (ingest, SSE, PDF, sites, Polar, Telegram) live in server/app.ts.
  */
+import * as ext from '../services/extensions.js';
 import { getBriefing } from '../services/briefing.js';
 import { z } from 'zod';
 import { authed, pub } from '../lib/orpc.js';
@@ -259,6 +260,12 @@ const intelRoutes = {
   chatHistory: authed.route(r('GET', '/chat/history')).input(pageQuery).handler(async ({ input, context }) => { const h = await intel.chatHistory(context); const { messages, ...rest } = h; return { ...rest, ...paginate(messages, input, { fromEnd: true }) }; }),
   chatMessage: authed.route(r('POST', '/chat/message')).input(z.object({ content: z.string().min(1).max(4000), depth: z.enum(['Economy', 'Standard', 'Deep', 'Frontier']).optional() }))
     .handler(({ input, context }) => intel.chatMessage(context, input.content, input.depth)),
+  extensions: authed.route(r('GET', '/extensions')).handler(({ context }) => ext.listExtensions(context)),
+  saveExtension: authed.route(r('PATCH', '/extensions/{key}')).input(z.object({ key: z.string(), enabled: z.boolean().optional(), settings: z.record(z.string(), z.unknown()).optional(), token: z.string().max(2000).nullable().optional() }))
+    .handler(({ input: { key, ...rest }, context }) => ext.saveExtension(context, key, rest)),
+  removeExtension: authed.route(r('DELETE', '/extensions/{key}')).input(z.object({ key: z.string() })).handler(({ input, context }) => ext.removeExtension(context, input.key)),
+  createMcpToken: authed.route(r('POST', '/extensions/mcp-tokens')).input(z.object({ name: z.string().max(100).default('MCP client') })).handler(({ input, context }) => ext.createToken(context, input.name)),
+  revokeMcpToken: authed.route(r('DELETE', '/extensions/mcp-tokens/{id}')).input(idIn).handler(({ input, context }) => ext.revokeToken(context, input.id)),
   chatSuggestions: authed.route(r('GET', '/chat/suggestions')).handler(({ context }) => intel.chatSuggestions(context)),
   briefing: authed.route(r('GET', '/intelligence/briefing')).input(z.object({ refresh: z.coerce.boolean().optional() }))
     .handler(({ input, context }) => getBriefing(context, input.refresh)),
@@ -351,6 +358,13 @@ type PlatformSection = keyof typeof PLATFORM_SCHEMAS;
 // ------------------------------------------------------------------ super admin (8)
 const adminAuthed = pub.use(async ({ context, next }) => next({ context: { adminId: await admin.verifyAdminToken(bearer(context.headers)) } }));
 const adminRoutes = {
+  extensions: adminAuthed.route(r('GET', '/admin/api/extensions')).handler(({ context }) => ext.adminCatalog(context.db)),
+  saveExtension: adminAuthed.route(r('PATCH', '/admin/api/extensions/{key}')).input(z.object({
+    key: z.string(), kind: z.enum(['camplo_mcp', 'mcp_server', 'skill', 'plugin']), name: z.string().trim().min(1).max(255), description: z.string().max(2000).default(''),
+    available: z.boolean(), minPlan: plan, config: z.record(z.string(), z.unknown()).optional(),
+  })).handler(async ({ input, context }) => { const r = await ext.adminSaveItem(context.db, input); await admin.logPlatformChange(context.db, context.adminId, 'extension_saved', `${input.name} (${input.key}): ${input.available ? 'available' : 'unavailable'} from ${input.minPlan}`); return r; }),
+  deleteExtension: adminAuthed.route(r('DELETE', '/admin/api/extensions/{key}')).input(z.object({ key: z.string() }))
+    .handler(async ({ input, context }) => { const r = await ext.adminDeleteItem(context.db, input.key); await admin.logPlatformChange(context.db, context.adminId, 'extension_deleted', input.key); return r; }),
   errors: adminAuthed.route(r('GET', '/admin/api/errors')).input(z.object({ status: z.enum(['open', 'resolved', 'all']).optional() }))
     .handler(({ input, context }) => admin.listErrors(context.db, input.status)),
   resolveError: adminAuthed.route(r('POST', '/admin/api/errors/{id}/resolve')).input(z.object({ id, resolved: z.boolean().optional() }))

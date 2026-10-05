@@ -681,3 +681,48 @@ export const errorEvents = pgTable('error_events', {
   lastSeenAt: ts('last_seen_at').notNull().defaultNow(),
   resolvedAt: ts('resolved_at'),
 }, (t) => [uniqueIndex('idx_error_events_fingerprint').on(t.fingerprint), index('idx_error_events_last_seen').on(t.lastSeenAt)]);
+
+// ---------- extensions: MCP (server + clients), agent skills, plugins ----------
+/** Master-backend catalog overrides and custom entries. Built-ins live in code (server/extensions/catalog.ts). */
+export const extensionCatalog = pgTable('extension_catalog', {
+  id: id(),
+  key: varchar('key', { length: 100 }).notNull(),
+  kind: varchar('kind', { length: 20 }).notNull(), // camplo_mcp | mcp_server | skill | plugin
+  name: varchar('name', { length: 255 }).notNull(),
+  description: text('description').notNull().default(''),
+  config: jsonb('config').$type<Record<string, unknown>>().notNull().default({}),
+  available: boolean('available').notNull().default(true),
+  minPlan: varchar('min_plan', { length: 20 }).notNull().default('starter'),
+  custom: boolean('custom').notNull().default(false),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+}, (t) => [uniqueIndex('idx_extension_catalog_key').on(t.key)]);
+
+/** What a workspace has switched on, with its settings, encrypted secrets and usage. */
+export const workspaceExtensions = pgTable('workspace_extensions', {
+  id: id(),
+  tenantId: tenantId(),
+  key: varchar('key', { length: 100 }).notNull(),
+  kind: varchar('kind', { length: 20 }).notNull(),
+  enabled: boolean('enabled').notNull().default(true),
+  settings: jsonb('settings').$type<Record<string, unknown>>().notNull().default({}),
+  secretsEncrypted: text('secrets_encrypted'),
+  status: varchar('status', { length: 20 }).notNull().default('ok'), // ok | error
+  lastError: text('last_error'),
+  usageCount: integer('usage_count').notNull().default(0),
+  lastUsedAt: ts('last_used_at'),
+  activatedBy: uuid('activated_by'),
+  createdAt: ts('created_at').notNull().defaultNow(),
+}, (t) => [uniqueIndex('idx_workspace_extensions_key').on(t.tenantId, t.key)]);
+
+/** Bearer tokens for Camplo's own MCP server (read-only workspace access for outside AI clients). */
+export const mcpTokens = pgTable('mcp_tokens', {
+  id: id(),
+  tenantId: tenantId(),
+  createdBy: uuid('created_by').notNull(),
+  name: varchar('name', { length: 100 }).notNull(),
+  tokenHash: varchar('token_hash', { length: 64 }).notNull(),
+  prefix: varchar('prefix', { length: 16 }).notNull(),
+  lastUsedAt: ts('last_used_at'),
+  revokedAt: ts('revoked_at'),
+  createdAt: ts('created_at').notNull().defaultNow(),
+}, (t) => [uniqueIndex('idx_mcp_tokens_hash').on(t.tokenHash), index('idx_mcp_tokens_tenant').on(t.tenantId)]);

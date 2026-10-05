@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, gte, ilike, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { runLeadPlugins } from '../extensions/plugins.js';
 import { createHmac } from 'node:crypto';
 import type { DB } from '../db/client.js';
 import {
@@ -270,6 +271,8 @@ async function createLead(db: DB, tenant: Tenant, input: {
     ...(hasFeature(plan, 'utm') ? { utmSource: d.utmSource, utmMedium: d.utmMedium, utmCampaign: d.utmCampaign, utmContent: d.utmContent, utmTerm: d.utmTerm } : {}),
   }).returning();
   await addLifecycle(db, tenant.id, lead.id, 'Lead received', 'camplo', lead.receivedAt);
+  // Plugins (phone tidy-up, duplicate guard, round-robin) act before anyone is notified.
+  Object.assign(lead, await runLeadPlugins(db, tenant, lead));
   if (lead.campaignId) await logCampaign(db, tenant.id, lead.campaignId, null, `New lead received — ${lead.fullName}`);
   remember(db, tenant.id, {
     type: 'lead_arrived', campaignId: lead.campaignId, entityId: lead.id,

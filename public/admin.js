@@ -12,7 +12,7 @@
   var ic = window.CamploIcons.ic;
   var TOKEN_KEY = 'camplo-admin-token';
   var PLANS = ['starter', 'growth', 'watchtower', 'agency'];
-  var S = { token: read(), view: 'accounts', section: 'branding', accounts: null, health: null, platform: null, history: [], filter: 'all', q: '', detail: null, error: null, email: '', errors: null, errStatus: 'open', openErr: null };
+  var S = { token: read(), view: 'accounts', section: 'branding', accounts: null, health: null, platform: null, history: [], filter: 'all', q: '', detail: null, error: null, email: '', errors: null, errStatus: 'open', openErr: null, ext: null };
 
   function read() { try { return sessionStorage.getItem(TOKEN_KEY); } catch (e) { return null; } }
   function save(t) { try { if (t) sessionStorage.setItem(TOKEN_KEY, t); else sessionStorage.removeItem(TOKEN_KEY); } catch (e) { /* private mode */ } }
@@ -62,7 +62,7 @@
     return '<div class="adm-wrap">' +
       '<div class="adm-head"><div class="row gap12"><div class="logo">' + esc(brand.charAt(0).toUpperCase()) + '<span>.</span></div><div><div class="h1" style="font-size:24px">Super Admin</div><div class="small">' + esc(brand) + ' platform control</div></div></div>' +
       '<div class="row"><button class="btn btn-ghost btn-sm" data-act="refresh">' + ic('refresh', 14) + ' Refresh</button><button class="btn btn-ghost btn-sm" data-act="logout">Sign out</button></div></div>' +
-      '<nav class="settings-tabs" style="margin-bottom:24px">' + [['accounts', 'Accounts'], ['errors', 'Errors' + (S.errors && S.errors.summary.open ? ' (' + S.errors.summary.open + ')' : '')], ['platform', 'Platform settings'], ['audit', 'Audit log']].map(function (t) {
+      '<nav class="settings-tabs" style="margin-bottom:24px">' + [['accounts', 'Accounts'], ['errors', 'Errors' + (S.errors && S.errors.summary.open ? ' (' + S.errors.summary.open + ')' : '')], ['extensions', 'Extensions'], ['platform', 'Platform settings'], ['audit', 'Audit log']].map(function (t) {
         return '<button class="subtab ' + (S.view === t[0] ? 'active' : '') + '" data-act="view" data-v="' + t[0] + '">' + t[1] + '</button>';
       }).join('') + '</nav>' + body + '</div>';
   }
@@ -236,6 +236,49 @@
     return api('/admin/api/errors?status=' + S.errStatus).then(function (r) { S.errors = r; render(); }, function (e) { toast(e.message, 'error'); });
   }
 
+  // ---------------------------------------------------------------- extensions catalog (master backend)
+  var KIND = { camplo_mcp: 'Camplo MCP server', mcp_server: 'MCP server template', skill: 'Agent skill', plugin: 'Plugin' };
+  function extView() {
+    if (!S.ext) return '<div class="small">Loading extensions…</div>';
+    var group = function (k) {
+      var items = S.ext.filter(function (x) { return x.kind === k; });
+      if (!items.length) return '';
+      return '<div class="card" style="padding:0;margin-bottom:12px"><div class="spread" style="padding:14px 16px"><div class="h3">' + KIND[k] + (k === 'skill' || k === 'mcp_server' ? 's' : k === 'plugin' ? 's' : '') + '</div>' +
+        (k === 'skill' ? '<button class="btn btn-ghost btn-sm" data-act="extNew" data-v="skill">New skill</button>' : k === 'mcp_server' ? '<button class="btn btn-ghost btn-sm" data-act="extNew" data-v="mcp_server">New MCP template</button>' : '') + '</div>' +
+        '<table class="adm-table" style="width:100%"><thead><tr><th>Name</th><th>Available</th><th>From plan</th><th>Workspaces</th><th>Uses</th><th></th></tr></thead><tbody>' +
+        items.map(function (x) {
+          return '<tr><td><b>' + esc(x.name) + '</b>' + (x.custom ? ' <span class="chip">custom</span>' : '') + '<div class="small">' + esc(x.description) + '</div></td>' +
+            '<td><button class="toggle ' + (x.available ? 'on' : '') + '" data-act="extAvail" data-v="' + x.key + '" aria-label="Available"></button></td>' +
+            '<td><select class="select" style="width:130px" data-act-change="extPlan" data-v="' + x.key + '">' + PLANS.map(function (p) { return '<option value="' + p + '"' + (x.minPlan === p ? ' selected' : '') + '>' + cap(p) + '</option>'; }).join('') + '</select></td>' +
+            '<td>' + x.workspaces + '</td><td>' + x.calls + '</td>' +
+            '<td style="text-align:right;white-space:nowrap">' + (k === 'skill' || k === 'mcp_server' ? '<button class="btn btn-ghost btn-sm" data-act="extEdit" data-v="' + x.key + '">Edit</button>' : '') + (x.custom ? ' <button class="btn btn-ghost btn-sm" data-act="extDel" data-v="' + x.key + '">Delete</button>' : '') + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    };
+    return '<div class="small" style="margin-bottom:16px">What workspaces can switch on in Settings → Extensions, and from which plan. Making an extension unavailable hides it everywhere and stops it working.</div>' +
+      group('camplo_mcp') + group('mcp_server') + group('skill') + group('plugin');
+  }
+  function loadExt() { return api('/admin/api/extensions').then(function (r) { S.ext = r; render(); }, function (e) { toast(e.message, 'error'); }); }
+  function saveExt(x, patch) {
+    var body = { kind: x.kind, name: x.name, description: x.description || '', available: x.available, minPlan: x.minPlan };
+    Object.keys(patch).forEach(function (k) { body[k] = patch[k]; });
+    return api('/admin/api/extensions/' + x.key, { method: 'PATCH', body: body }).then(function () { toast('Saved'); return loadExt(); });
+  }
+  function extForm(x, kind) {
+    var c = (x && x.config) || {};
+    var isSkill = kind === 'skill';
+    overlay.innerHTML = '<div class="scrim" data-act="close"></div><div class="modal" style="width:min(640px,calc(100vw - 32px))"><div class="modal-head"><div class="h2">' + (x ? 'Edit ' + esc(x.name) : isSkill ? 'New skill' : 'New MCP template') + '</div><button class="close" data-act="close">×</button></div><div class="form-grid" id="extForm" data-kind="' + kind + '">' +
+      (x ? '' : '<div class="field" style="grid-column:1/-1"><label>Key</label><input class="input mono" name="key" placeholder="' + (isSkill ? 'skill_objection_handler' : 'mcp_notion') + '"/></div>') +
+      '<div class="field"><label>Name</label><input class="input" name="name" value="' + esc(x ? x.name : '') + '"/></div>' +
+      '<div class="field"><label>From plan</label><select class="select" name="minPlan">' + PLANS.map(function (p) { return '<option value="' + p + '"' + ((x ? x.minPlan : 'growth') === p ? ' selected' : '') + '>' + cap(p) + '</option>'; }).join('') + '</select></div>' +
+      '<div class="field" style="grid-column:1/-1"><label>Description (shown to workspaces)</label><input class="input" name="description" value="' + esc(x ? x.description : '') + '"/></div>' +
+      (isSkill ? '<div class="field" style="grid-column:1/-1"><label>Trigger phrases (comma-separated)</label><input class="input" name="triggers" value="' + esc((c.triggers || []).join(', ')) + '"/></div>' +
+        '<div class="field" style="grid-column:1/-1"><label>Instructions for the assistant</label><textarea class="input" name="instructions" rows="7">' + esc(c.instructions || '') + '</textarea></div>'
+        : '<div class="field" style="grid-column:1/-1"><label>Server URL</label><input class="input mono" name="url" value="' + esc(c.url || '') + '" placeholder="https://…/mcp"/></div>' +
+        '<div class="field"><label>Token label</label><input class="input" name="tokenLabel" value="' + esc(c.tokenLabel || 'API token') + '"/></div>' +
+        '<div class="field"><label>Docs URL</label><input class="input" name="docsUrl" value="' + esc(c.docsUrl || '') + '"/></div>') +
+      '</div><div class="modal-foot"><button class="btn btn-ghost" data-act="close">Cancel</button><button class="btn btn-primary" data-act="extSubmit" data-v="' + (x ? x.key : '') + '">Save</button></div></div>';
+  }
+
   function auditView() {
     return '<div class="card"><div class="h3" style="margin-bottom:12px">Platform changes</div>' + historyList(S.history) + '<div class="small" style="margin-top:12px">Account-level actions are in each account\'s History.</div></div>';
   }
@@ -257,7 +300,7 @@
 
   function render() {
     if (!S.token) { root.innerHTML = loginView(); overlay.innerHTML = ''; var f = root.querySelector(S.email ? 'input[name=password]' : 'input[name=email]'); if (f) f.focus(); return; }
-    root.innerHTML = shell(S.view === 'platform' ? platformView() : S.view === 'audit' ? auditView() : S.view === 'errors' ? errorsView() : accountsView());
+    root.innerHTML = shell(S.view === 'platform' ? platformView() : S.view === 'audit' ? auditView() : S.view === 'errors' ? errorsView() : S.view === 'extensions' ? extView() : accountsView());
   }
 
   // ---------------------------------------------------------------- events
@@ -275,6 +318,12 @@
     if (e.target.id === 'q') { S.q = e.target.value.toLowerCase(); var pos = e.target.selectionStart; render(); var q = $('q'); q.focus(); q.setSelectionRange(pos, pos); }
   });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') overlay.innerHTML = ''; });
+  document.addEventListener('change', function (e) {
+    var el = e.target;
+    if (el.getAttribute('data-act-change') !== 'extPlan') return;
+    var x = S.ext.filter(function (i) { return i.key === el.getAttribute('data-v'); })[0];
+    if (x) saveExt(x, { minPlan: el.value }).catch(function (err) { toast(err.message, 'error'); });
+  });
   document.addEventListener('click', function (e) {
     var el = e.target.closest('[data-act]');
     if (!el) return;
@@ -283,7 +332,19 @@
     switch (act) {
       case 'refresh': load(); break;
       case 'logout': S.token = null; save(null); render(); break;
-      case 'view': S.view = v; render(); if (v === 'errors') loadErrors(); break;
+      case 'view': S.view = v; render(); if (v === 'errors') loadErrors(); if (v === 'extensions') loadExt(); break;
+      case 'extAvail': var xa = S.ext.filter(function (x) { return x.key === v; })[0]; saveExt(xa, { available: !xa.available }).catch(function (x) { toast(x.message, 'error'); }); break;
+      case 'extEdit': var xe = S.ext.filter(function (x) { return x.key === v; })[0]; extForm(xe, xe.kind); break;
+      case 'extNew': extForm(null, v); break;
+      case 'extDel': if (confirm('Delete this custom extension? Workspaces using it lose it.')) api('/admin/api/extensions/' + v, { method: 'DELETE' }).then(function () { toast('Deleted'); loadExt(); }, function (x) { toast(x.message, 'error'); }); break;
+      case 'extSubmit':
+        var f = $('extForm'), kind = f.getAttribute('data-kind'), g = function (n) { var i = f.querySelector('[name=' + n + ']'); return i ? i.value.trim() : ''; };
+        var key = v || g('key');
+        var cfg = kind === 'skill' ? { triggers: g('triggers'), instructions: g('instructions') } : { url: g('url'), tokenLabel: g('tokenLabel'), docsUrl: g('docsUrl') || undefined, auth: 'bearer', urlEditable: false };
+        var cur = S.ext.filter(function (x) { return x.key === key; })[0];
+        api('/admin/api/extensions/' + key, { method: 'PATCH', body: { kind: kind, name: g('name'), description: g('description'), minPlan: g('minPlan'), available: cur ? cur.available : true, config: cfg } })
+          .then(function () { overlay.innerHTML = ''; toast('Saved'); loadExt(); }, function (x) { toast(x.message, 'error'); });
+        break;
       case 'errStatus': S.errStatus = v; S.errors = null; render(); loadErrors(); break;
       case 'errReload': loadErrors(); break;
       case 'errOpen': if (!e.target.closest('button')) { S.openErr = S.openErr === v ? null : v; render(); } break;

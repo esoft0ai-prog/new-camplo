@@ -18,6 +18,7 @@ export const PERMISSIONS = {
   'telegram.manage': { label: 'Manage Telegram', hint: 'Connect or disconnect the Telegram bot', admin: false, member: false },
   'notifications.manage': { label: 'Change workspace notifications', hint: 'Digest time and alert channels for the workspace', admin: false, member: false },
   'workspace.manage': { label: 'Edit workspace details', hint: 'Workspace name and logo', admin: false, member: false },
+  'extensions.manage': { label: 'Manage extensions', hint: 'MCP servers and tokens, agent skills and plugins (plans and availability are set by Camplo)', admin: false, member: false },
   'logs.view': { label: 'View the workspace log', hint: 'Audit history of workspace changes', admin: true, member: false },
 } as const;
 

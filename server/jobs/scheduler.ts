@@ -314,6 +314,7 @@ export async function runSweeps(db: DB) {
     await step('rollback', () => rollbackCleanup(db));
     await step('suspension', () => suspensionSweep(db));
     await step('campaign-status', () => campaignStatusSweep(db));
+    await step('weekly-digest-plugin', async () => { const { runWeeklyDigests } = await import('../extensions/plugins.js'); await runWeeklyDigests(db); });
     if (Date.now() - lastCrossTool >= 30 * 60_000) { // cross-tool-sla-check: every 30 minutes
       lastCrossTool = Date.now();
       await step('cross-tool', async () => { const { checkCrossToolSla } = await import('../services/crosstool.js'); await checkCrossToolSla(db); });

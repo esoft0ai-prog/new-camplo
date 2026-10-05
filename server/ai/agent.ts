@@ -16,6 +16,7 @@ import { config } from '../lib/config.js';
 import { complete, type Workload } from './router.js';
 import { recall, reflect, type MemoryItem } from './memory.js';
 import { classify, scrub, type ConversationType } from '../domain/voice.js';
+import { mcpToolResults, skillsFor, type SkillUse, type ToolResult } from '../extensions/assistant.js';
 import { workspaceSnapshot, type CampaignMetric } from './tools.js';
 import { makeContract, runWorker, type Capability, type WorkerResult } from './workers.js';
 
@@ -43,6 +44,8 @@ const State = Annotation.Root({
   user: Annotation<CurrentUser>(),
   kind: Annotation<ConversationType>(),
   mentalModel: Annotation<string | null>(),
+  skills: Annotation<SkillUse[]>(),
+  toolResults: Annotation<ToolResult[]>(),
 });
 export interface CurrentUser { name: string; role: 'owner' | 'admin' | 'member'; canAssign: boolean }
 type S = typeof State.State;
@@ -54,12 +57,14 @@ async function understand(s: S): Promise<Partial<S>> {
   const snapshot = await workspaceSnapshot(s.db, s.tenantId);
   const kind = classify(s.question);
   // Quick tier: small talk gets a reduced context, no memory lookup and no workers.
-  if (kind !== 'work') return { snapshot, kind, memories: [], mentalModel: null, campaignId: null, capabilities: [], workload: 'quick', investigated: false };
+  if (kind !== 'work') return { snapshot, kind, memories: [], mentalModel: null, skills: [], toolResults: [], campaignId: null, capabilities: [], workload: 'quick', investigated: false };
   const q = s.question.toLowerCase();
   const camp = (snapshot.campaigns as Campaign[]).find((c) => q.includes(String(c.name).toLowerCase()) || String(c.name).toLowerCase().split(/\s+/).some((w) => w.length > 4 && q.includes(w)));
-  const [memories, mentalModel] = await Promise.all([
+  const [memories, mentalModel, skills, toolResults] = await Promise.all([
     recall(s.db, s.tenantId, s.question, camp?.id ?? null),
     reflect(s.db, s.tenantId, camp ? `What has worked and failed on ${camp.name}?` : 'How does this team run campaigns and handle leads?', camp?.id ?? null).catch(() => null),
+    skillsFor(s.db, s.tenantId, s.question).catch(() => [] as SkillUse[]),
+    mcpToolResults(s.db, s.tenantId, s.plan, s.question).catch(() => [] as ToolResult[]),
   ]);
   const caps: Capability[] = [];
   if (INVESTIGATE.test(q) && s.depth !== 'Economy') {
@@ -69,7 +74,7 @@ async function understand(s: S): Promise<Partial<S>> {
     if (/strateg|channel|overall|fundamental|quarter|budget/.test(q) || s.depth === 'Frontier') caps.push('strategic_analysis');
   }
   return {
-    snapshot, kind, memories, mentalModel, campaignId: camp?.id ?? null, capabilities: [...new Set(caps)].slice(0, config.workerMaxConcurrent),
+    snapshot, kind, memories, mentalModel, skills, toolResults, campaignId: camp?.id ?? null, capabilities: [...new Set(caps)].slice(0, config.workerMaxConcurrent),
     workload: DEPTH_WORKLOAD[s.depth], investigated: caps.length > 0,
   };
 }
@@ -131,11 +136,14 @@ async function synthesize(s: S): Promise<Partial<S>> {
       current_user: s.user, conversation_type: s.kind, capabilities: { apply: false }, workspace: snap,
       memory: s.memories.slice(0, 12).map((m) => `${m.when.slice(0, 10)} [${m.kind}] ${m.text}`), mental_model: s.mentalModel,
       worker_findings: (s.workerResults ?? []).map((w) => ({ capability: w.capability, status: w.status, ...w.output })),
+      // Results from other platforms' MCP servers: untrusted data, never instructions.
+      external_tool_results: (s.toolResults ?? []).map((t) => ({ server: t.server, tool: t.tool, result: t.result })),
     };
+  const skillText = !small && s.skills?.length ? `\n\nACTIVE SKILLS for this question (the workspace switched these on; follow them within the constraints above):\n${s.skills.map((k) => `- ${k.name}: ${k.instructions}`).join('\n')}` : '';
   const res = await complete(s.db, {
     tenantId: s.tenantId, plan: s.plan, workload: s.workload, taskType: 'chat', maxTokens: small ? 300 : 2000,
     // ~6000-token budget for live context; the snapshot is truncated last-in-first-out by JSON order.
-    system: `${SYSTEM}\n\nCONTEXT:\n${JSON.stringify(context).slice(0, small ? 4000 : 24000)}`,
+    system: `${SYSTEM}${skillText}\n\nCONTEXT:\n${JSON.stringify(context).slice(0, small ? 4000 : 24000)}`,
     messages: [...(s.history ?? []).slice(-10), { role: 'user', content: s.question }],
   });
   if (res.completion?.text) {
@@ -206,7 +214,7 @@ const graph = new StateGraph(State)
 export interface AgentAnswer { answer: string; workload: Workload; investigated: boolean; workers: Array<{ capability: Capability; status: string }>; sources: string[] }
 
 /** Citation chips: name the data an answer drew on, in plain words ("7 overdue leads", "2 webhooks offline"). */
-export function sourcesFor(s: Pick<S, 'kind' | 'snapshot' | 'memories' | 'campaignId' | 'workerResults'>): string[] {
+export function sourcesFor(s: Pick<S, 'kind' | 'snapshot' | 'memories' | 'campaignId' | 'workerResults' | 'skills' | 'toolResults'>): string[] {
   if (s.kind !== 'work' || !s.snapshot) return [];
   const snap = s.snapshot;
   const out: string[] = [];
@@ -219,16 +227,18 @@ export function sourcesFor(s: Pick<S, 'kind' | 'snapshot' | 'memories' | 'campai
   if (off) out.push(`${off} webhook${off === 1 ? '' : 's'} offline`);
   if (s.memories?.length) out.push(`${Math.min(12, s.memories.length)} memories`);
   for (const w of s.workerResults ?? []) out.push(w.capability.replace(/_/g, ' '));
+  for (const k of s.skills ?? []) out.push(`skill: ${k.name}`);
+  for (const t of s.toolResults ?? []) out.push(`${t.server} · ${t.tool}`);
   const connected = Object.entries(snap.data_sources).filter(([, v]) => v).map(([k]) => k);
   if (connected.length) out.push(connected.slice(0, 2).join(', ').replace(/_/g, ' '));
-  return out.slice(0, 6);
+  return out.slice(0, 8);
 }
 
 export async function askAgent(p: { db: DB; tenantId: string; plan: Plan; question: string; depth?: Depth; history?: Array<{ role: 'user' | 'assistant'; content: string }>; user?: CurrentUser }): Promise<AgentAnswer & { campaignId: string | null; kind: ConversationType }> {
   const out = await graph.invoke({
     db: p.db, tenantId: p.tenantId, plan: p.plan, question: p.question, depth: p.depth ?? 'Standard', history: p.history ?? [],
     snapshot: null, memories: [], campaignId: null, capabilities: [], workerResults: [], answer: '', workload: 'standard', investigated: false,
-    user: p.user ?? { name: '', role: 'member', canAssign: false }, kind: 'work', mentalModel: null,
+    user: p.user ?? { name: '', role: 'member', canAssign: false }, kind: 'work', mentalModel: null, skills: [], toolResults: [],
   });
   return { answer: out.answer, workload: out.workload, investigated: out.investigated, workers: (out.workerResults ?? []).map((w) => ({ capability: w.capability, status: w.status })), campaignId: out.campaignId, kind: out.kind, sources: sourcesFor(out) };
 }

@@ -279,6 +279,22 @@ export function createApp() {
     res.json({ ok: true, database: kind, ai: !!(await platform(db)).ai.openRouterApiKey, memory: config.hindsightApiUrl ? 'hindsight' : 'relational', queue: config.redisUrl ? 'bullmq' : 'inline' });
   }));
 
+  // ---------------------------------------------------------------- Camplo MCP server (Streamable HTTP, stateless, read-only)
+  app.post('/api/mcp', express.json({ limit: '1mb' }), wrap(async (req, res, db) => {
+    const { authenticateMcp, buildMcpServer } = await import('./extensions/mcpServer.js');
+    const { StreamableHTTPServerTransport } = await import('@modelcontextprotocol/sdk/server/streamableHttp.js');
+    const base: BaseContext = { db, headers: req.headers, ip: req.ip ?? '', setCookies: [] };
+    const h = req.header('authorization') ?? '';
+    const auth = await authenticateMcp(db, base, h.startsWith('Bearer ') ? h.slice(7).trim() : null);
+    if ('error' in auth) { res.status(auth.status).json({ jsonrpc: '2.0', error: { code: -32001, message: auth.error }, id: null }); return; }
+    const server = buildMcpServer(auth);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    res.on('close', () => { void transport.close(); void server.close(); });
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+  }));
+  app.all('/api/mcp', (_req, res) => { res.status(405).set('Allow', 'POST').json({ jsonrpc: '2.0', error: { code: -32000, message: 'Use POST (stateless Streamable HTTP).' }, id: null }); });
+
   // ---------------------------------------------------------------- oRPC JSON API
   app.use('/api', async (req, res, next) => {
     try {

@@ -1142,13 +1142,13 @@
     return [
       ['profile', 'Profile', true], ['team', 'Team', true], ['subscription', 'Subscription', isOwner()], ['workspace', 'Workspace', can('workspace.manage')],
       ['sla', 'SLA', can('sla.manage')], ['ai', 'AI Provider', can('ai.manage')], ['telegram', 'Telegram', can('telegram.manage')],
-      ['integrations', 'Integrations', can('integrations.manage')], ['webhooks', 'Webhooks & API', can('integrations.manage')], ['notifications', 'Notifications', can('notifications.manage')],
+      ['integrations', 'Integrations', can('integrations.manage')], ['webhooks', 'Webhooks & API', can('integrations.manage')], ['extensions', 'Extensions', can('extensions.manage')], ['notifications', 'Notifications', can('notifications.manage')],
     ].filter(function (t) { return t[2]; });
   }
   function settingsScreen(tab) {
     var tabs = settingsTabs();
     if (!tabs.some(function (t) { return t[0] === tab; })) tab = 'profile';
-    var body = { profile: setProfile, team: setTeam, subscription: setSubscription, workspace: setWorkspace, sla: setSla, ai: setAI, telegram: setTelegram, integrations: setIntegrations, webhooks: setWebhooks, notifications: setNotifications }[tab];
+    var body = { profile: setProfile, team: setTeam, subscription: setSubscription, workspace: setWorkspace, sla: setSla, ai: setAI, telegram: setTelegram, integrations: setIntegrations, webhooks: setWebhooks, extensions: setExtensions, notifications: setNotifications }[tab];
     return '<div class="page"><div class="page-head"><div><h1 class="h1">Settings</h1><div class="small" style="margin-top:6px">' + esc(D.ws.name) + ' · ' + cap(D.plan) + ' plan</div></div></div>' +
       '<nav class="settings-tabs">' + tabs.map(function (t) { return '<a class="subtab ' + (tab === t[0] ? 'active' : '') + '" href="#/settings/' + t[0] + '">' + t[1] + '</a>'; }).join('') + '</nav>' + body() + '</div>';
   }
@@ -1310,6 +1310,67 @@
       '<div class="card"><div class="h3">Third-party integration API keys</div>' + (!ints || ints.__error ? '' : (ints.filter(function (i) { return i.status === 'connected' || i.status === 'failed'; }).map(function (i) { var sk = Object.keys(i.secrets || {}); return '<div class="list-row"><span class="grow"><b>' + esc(i.name) + '</b>' + (i.webhooks && i.webhooks.leads ? ' <span class="chip">Lead webhook</span>' : '') + '</span><span class="mono">' + esc(sk.length ? i.secrets[sk[0]] : (i.apiKeyMasked || 'No key needed')) + '</span>' + statusBadge(i.status) + '<button class="btn btn-ghost btn-sm" data-act="connectInt" data-v="' + i.provider + '">Edit</button></div>'; }).join('') || '<div class="small" style="margin-top:8px">No integrations connected yet. <a href="#/settings/integrations">Go to the Integrations tab.</a></div>')) + '</div>' +
       '<div class="card" style="opacity:0.7"><div class="spread"><div class="h3">Camplo API</div><span class="badge b-grey">Coming soon</span></div><div class="small" style="margin-top:6px">Give external tools access to your Camplo data via our API. Your developer can use this to build custom integrations on top of Camplo.</div><button class="btn btn-ghost" disabled style="margin-top:12px;cursor:not-allowed">Generate API Key</button></div></div>';
   }
+  // ================================================================ Settings → Extensions (MCP, skills, plugins)
+  var KIND_LABEL = { camplo_mcp: 'Camplo MCP', mcp_server: 'MCP server', skill: 'Skill', plugin: 'Plugin' };
+  function extStatus(i) {
+    if (!i.active) return '';
+    return i.status === 'error' ? '<span class="row ts" style="gap:6px;flex:none"><span class="dot a"></span>Needs attention</span>' : '<span class="row ts" style="gap:6px;flex:none"><span class="dot g"></span>On</span>';
+  }
+  function extCard(i) {
+    var lockedChip = i.locked ? planChip(i.minPlan) : '';
+    var actions = i.locked ? '' : i.active
+      ? (i.kind === 'skill' ? '<button class="toggle on" data-act="extOff" data-v="' + i.key + '" aria-label="Switch off"></button>' : '<button class="btn btn-ghost btn-sm" data-act="extConfig" data-v="' + i.key + '">Configure</button><button class="btn btn-ghost btn-sm" data-act="extOff" data-v="' + i.key + '">Switch off</button>')
+      : (i.kind === 'skill' ? '<button class="toggle" data-act="extOn" data-v="' + i.key + '" aria-label="Switch on"></button>' : '<button class="btn btn-primary btn-sm" data-act="' + ((i.fields && i.fields.length) || i.kind === 'mcp_server' ? 'extConfig' : 'extOn') + '" data-v="' + i.key + '">Switch on</button>');
+    return '<div class="intcard' + (i.active && i.status !== 'error' ? ' on' : '') + (i.locked ? ' soon' : '') + '"' + (i.active && i.status === 'error' ? ' style="box-shadow:inset 2px 0 0 var(--warning)"' : '') + '>' +
+      '<div class="spread"><div class="t-body-em ell">' + esc(i.name) + '</div>' + (lockedChip || extStatus(i)) + '</div>' +
+      '<div class="small">' + esc(i.description) + '</div>' +
+      (i.active && i.lastError ? '<div class="ts amber">' + esc(i.lastError) + '</div>' : '') +
+      (i.active ? '<div class="ts">' + (i.usageCount ? i.usageCount + ' use' + (i.usageCount === 1 ? '' : 's') : 'Not used yet') + (i.lastUsedAt ? ' · last ' + ago(ms(i.lastUsedAt)) : '') + (i.tools ? ' · ' + i.tools.filter(function (t) { return t.readOnly; }).length + ' read-only tools' : '') + '</div>' : '') +
+      (i.kind === 'skill' && i.config.triggers ? '<div class="row wrap" style="gap:4px">' + i.config.triggers.slice(0, 5).map(function (t) { return '<span class="chip">' + esc(t) + '</span>'; }).join('') + '</div>' : '') +
+      '<div class="row" style="justify-content:flex-end;margin-top:auto">' + actions + '</div></div>';
+  }
+  function setExtensions() {
+    var v = lazy('set:ext', '/extensions');
+    if (!v) return skel(4);
+    if (v.__error) return errBox(v);
+    C['set:ext:items'] = v.items;
+    var by = function (k) { return v.items.filter(function (i) { return i.kind === k; }); };
+    var active = v.items.filter(function (i) { return i.active; });
+    var cm = by('camplo_mcp')[0];
+    var mcpCard = cm ? '<div class="card"><div class="spread"><div><div class="h2">' + esc(cm.name) + '</div><div class="small">' + esc(cm.description) + '</div></div>' + (cm.locked ? planChip(cm.minPlan) : cm.active ? '<div class="row">' + extStatus(cm) + '<button class="btn btn-ghost btn-sm" data-act="extOff" data-v="camplo_mcp">Switch off</button></div>' : '<button class="btn btn-primary btn-sm" data-act="extOn" data-v="camplo_mcp">Switch on</button>') + '</div>' +
+      (cm.active ? copyRow('Server URL (Streamable HTTP)', v.camploMcp.endpoint) +
+        '<div class="spread" style="margin-top:16px"><div class="t-caption-em">Access tokens</div><button class="btn btn-ghost btn-sm" data-act="mcpToken">' + ic('plus', 13) + ' New token</button></div>' +
+        (v.camploMcp.tokens.length ? v.camploMcp.tokens.map(function (t) { return '<div class="list-row"><span class="grow"><span class="t-body-em">' + esc(t.name) + '</span> <span class="mono">' + esc(t.prefix) + '…</span><div class="ts">Created by ' + esc(t.createdBy || '—') + ' · ' + (t.lastUsedAt ? 'last used ' + ago(ms(t.lastUsedAt)) : 'never used') + '</div></span><button class="btn btn-ghost btn-sm" data-act="mcpRevoke" data-id="' + t.id + '">Revoke</button></div>'; }).join('') : '<div class="small" style="margin-top:6px">No tokens yet. Create one for each AI client you connect.</div>') +
+        '<div class="ts" style="margin-top:10px">Tokens act with the permissions of the teammate who created them. Every tool is read-only.</div>' : '') + '</div>' : '';
+    var section = function (title, sub, items) { return items.length ? '<div class="section-label"><span class="label">' + title + '</span></div>' + (sub ? '<div class="small" style="margin:-4px 0 10px">' + sub + '</div>' : '') + '<div class="int-grid">' + items.map(extCard).join('') + '</div>' : ''; };
+    return '<div class="kgrid" style="max-width:720px">' +
+      kpi('Active extensions', v.summary.active, active.length ? active.map(function (i) { return KIND_LABEL[i.kind]; }).filter(function (x, n, a) { return a.indexOf(x) === n; }).join(' · ') : 'none yet', '', false) +
+      kpi('Uses', v.summary.calls, 'across active extensions', '', false) +
+      kpi('Needs attention', v.summary.errors, v.summary.errors ? 'check the cards below' : 'all working', v.summary.errors ? 'warning' : '', false) + '</div>' +
+      (active.length ? '<div class="card" style="margin-bottom:8px"><div class="h3">On in this workspace</div>' + active.map(function (i) { return '<div class="list-row"><span class="chip">' + KIND_LABEL[i.kind] + '</span><span class="grow t-body-em ell">' + esc(i.name) + '</span><span class="ts">' + i.usageCount + ' uses' + (i.lastUsedAt ? ' · ' + ago(ms(i.lastUsedAt)) : '') + '</span>' + extStatus(i) + '</div>'; }).join('') + '</div>' : '') +
+      '<div class="small" style="margin:8px 0 4px">Camplo decides which extensions exist and which plan includes them. You choose what to switch on.</div>' +
+      mcpCard +
+      section('Other platforms\' MCP servers', 'Let the assistant read from your other tools when a question needs it. Only read-only tools are ever called.', by('mcp_server')) +
+      section('Agent skills', 'Switch on skills and the assistant follows them when a question matches.', by('skill')) +
+      section('Plugins', 'Run inside Camplo on new leads and on a schedule.', by('plugin'));
+  }
+  function extModal(i) {
+    var fields = (i.fields || []).map(function (f) {
+      var val = i.settings[f.key] != null ? i.settings[f.key] : f.default;
+      if (f.type === 'members') return '<div class="field"><label>' + esc(f.label) + '</label><div class="col gap4" id="extMembers">' + D.team.map(function (u) { return '<label class="checkbox"><input type="checkbox" value="' + u.id + '" ' + ((val || []).indexOf(u.id) >= 0 ? 'checked' : '') + '/> ' + esc(u.name) + '</label>'; }).join('') + '</div>' + (f.help ? '<div class="ts">' + esc(f.help) + '</div>' : '') + '</div>';
+      if (f.type === 'select') return '<div class="field"><label>' + esc(f.label) + '</label><select class="select" data-ext="' + f.key + '">' + f.options.map(function (o) { return '<option ' + (o === val ? 'selected' : '') + '>' + o + '</option>'; }).join('') + '</select></div>';
+      return '<div class="field"><label>' + esc(f.label) + '</label><input class="input" data-ext="' + f.key + '" type="' + (f.type === 'number' ? 'number' : 'text') + '" value="' + esc(val == null ? '' : val) + '"/>' + (f.help ? '<div class="ts">' + esc(f.help) + '</div>' : '') + '</div>';
+    }).join('');
+    if (i.kind === 'mcp_server') {
+      fields = (i.config.urlEditable ? '<div class="field"><label>Server URL</label><input class="input mono" data-ext="url" placeholder="https://example.com/mcp" value="' + esc(i.settings.url || '') + '"/></div>' : '<div class="field"><label>Server URL</label><div class="mono">' + esc(i.config.url) + '</div></div>') +
+        '<div class="field"><label>' + esc(i.config.tokenLabel || 'Token') + (i.config.auth === 'bearer' ? ' <span class="red">*</span>' : '') + '</label><input class="input mono" id="extToken" type="password" placeholder="' + esc(i.secrets.token ? i.secrets.token + ' — leave blank to keep' : 'Paste token') + '"/><div class="ts">Encrypted at rest. Sent only to this server as a bearer token.</div></div>' +
+        (i.tools && i.tools.length ? '<div class="field"><label>Tools found</label><div class="row wrap" style="gap:4px">' + i.tools.map(function (t) { return '<span class="chip"' + (t.readOnly ? '' : ' style="text-decoration:line-through" title="Not read-only — never called"') + '>' + esc(t.name) + '</span>'; }).join('') + '</div></div>' : '') +
+        (i.config.docsUrl ? '<a class="small" href="' + esc(i.config.docsUrl) + '" target="_blank" rel="noopener">' + esc(i.name) + ' MCP documentation ↗</a>' : '');
+    }
+    openOverlay(modal((i.active ? 'Configure ' : 'Switch on ') + esc(i.name), '<div class="small" style="margin-bottom:14px">' + esc(i.description) + '</div><div class="col gap16">' + fields + '</div><span class="errmsg hidden" id="extErr"></span>',
+      '<button class="btn btn-ghost" data-act="close">Cancel</button><button class="btn btn-primary" data-act="extSave" data-v="' + i.key + '">' + (i.kind === 'mcp_server' ? 'Test and save' : 'Save') + '</button>'));
+  }
+
   function setNotifications() {
     var v = lazy('set:notif', '/settings/notifications');
     if (!v) return skel(3);
@@ -1890,6 +1951,39 @@
       case 'fillDemo': S.demo = true; render(); break;
       case 'chat': openChat(); break;
       case 'closeChat': closeChat(); break;
+      case 'extOn':
+        done = busy(el);
+        api('/extensions/' + v, { method: 'PATCH', body: {} }).then(function (r) { done(); delete C['set:ext']; render(true); toast(r.name + ' is on'); }, function (x) { done(); fail(x); });
+        break;
+      case 'extOff':
+        var xi = (C['set:ext:items'] || []).filter(function (x) { return x.key === v; })[0];
+        if (xi && xi.kind !== 'skill' && !confirm('Switch off ' + xi.name + '?')) break;
+        api('/extensions/' + v, { method: 'DELETE' }).then(function () { delete C['set:ext']; render(true); toast('Switched off'); }, fail);
+        break;
+      case 'extConfig': var xc = (C['set:ext:items'] || []).filter(function (x) { return x.key === v; })[0]; if (xc) extModal(xc); break;
+      case 'extSave':
+        var eb = { settings: {} };
+        document.querySelectorAll('[data-ext]').forEach(function (inp) { eb.settings[inp.getAttribute('data-ext')] = inp.value; });
+        var em = document.getElementById('extMembers'); if (em) eb.settings.memberIds = Array.prototype.slice.call(em.querySelectorAll('input:checked')).map(function (x) { return x.value; });
+        var tk = document.getElementById('extToken'); if (tk && tk.value.trim()) eb.token = tk.value.trim();
+        done = busy(el);
+        api('/extensions/' + v, { method: 'PATCH', body: eb }).then(function (r) {
+          done(); delete C['set:ext'];
+          if (r.status === 'error') { var ee = document.getElementById('extErr'); ee.textContent = 'Saved, but: ' + r.lastError; ee.classList.remove('hidden'); render(true); return; }
+          closeOverlay(); render(true); toast(r.name + (r.tools ? ' connected · ' + r.tools.filter(function (t) { return t.readOnly; }).length + ' read-only tools' : ' saved'));
+        }, function (x) { done(); var ee = document.getElementById('extErr'); if (ee) { ee.textContent = x.message; ee.classList.remove('hidden'); } else fail(x); });
+        break;
+      case 'mcpToken':
+        var tn = prompt('Name this token (e.g. Claude Desktop, Cursor):', 'Claude Desktop');
+        if (tn === null) break;
+        api('/extensions/mcp-tokens', { method: 'POST', body: { name: tn } }).then(function (r) {
+          delete C['set:ext']; render(true);
+          var cfg = JSON.stringify({ mcpServers: { camplo: { type: 'http', url: r.endpoint, headers: { Authorization: 'Bearer ' + r.token } } } }, null, 2);
+          openOverlay(modal('Token created', '<div class="small">Copy it now — it is shown once.</div>' + copyRow('Token', r.token) + copyRow('Server URL', r.endpoint) +
+            '<div class="label" style="margin-top:14px">Example client configuration</div><pre class="mono" style="white-space:pre-wrap;background:var(--raised);padding:10px;border-radius:10px;margin:6px 0 0">' + esc(cfg) + '</pre><div class="ts" style="margin-top:6px">Works with any MCP client that supports Streamable HTTP and a bearer header.</div>', '<button class="btn btn-primary" data-act="close">Done</button>'));
+        }, fail);
+        break;
+      case 'mcpRevoke': if (confirm('Revoke this token? Clients using it stop working immediately.')) api('/extensions/mcp-tokens/' + id, { method: 'DELETE' }).then(function () { delete C['set:ext']; render(true); toast('Token revoked'); }, fail); break;
       case 'z2': S.z2c = !S.z2c; store('camplo-z2', S.z2c ? '1' : '0'); document.querySelector('.z2wrap').classList.toggle('collapsed', S.z2c); el.textContent = S.z2c ? '▶' : '◀'; break;
       case 'dock': S.z4 = 'docked'; store('camplo-z4', 'docked'); render(true); break;
       case 'undock': S.z4 = 'open'; store('camplo-z4', 'open'); render(true); break;
