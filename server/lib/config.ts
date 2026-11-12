@@ -5,7 +5,7 @@ const env = (...names: string[]) => { for (const n of names) { const v = process
 
 export const config = {
   env: process.env.NODE_ENV ?? 'development',
-  appUrl: process.env.APP_URL ?? 'http://localhost:4173',
+  appUrl: process.env.APP_URL ?? process.env.RENDER_EXTERNAL_URL ?? 'http://localhost:4173', // Render sets RENDER_EXTERNAL_URL
   databaseUrl: process.env.DATABASE_URL ?? process.env.POSTGRES_URL ?? '',
   /** Where embedded PGlite keeps data when DATABASE_URL is unset. Empty = in-memory. */
   pgliteDir: process.env.PGLITE_DIR ?? '',

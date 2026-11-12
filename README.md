@@ -146,6 +146,16 @@ The image runs the web/API server; the `worker` service runs `dist/server/worker
 TLS for `APP_HOST`, every `<page>.BASE_DOMAIN` subdomain and verified custom domains; it asks `/api/caddy/ask` before
 issuing any certificate. Point a wildcard DNS record for `*.BASE_DOMAIN` at the host.
 
+## Deploying to Render (recommended)
+
+`render.yaml` is a Render Blueprint: **Render → New → Blueprint → choose this repository → Apply**. It creates
+the `new-camplo` web service (Docker) and the `new-camplo-db` Postgres database, generates `ENCRYPTION_KEY`,
+`JWT_SECRET` and `CRON_SECRET`, and asks for the optional Super Admin login. Migrations run on start; the demo
+workspace is seeded on an empty database while `SEED_DEMO` is `true`. `APP_URL` defaults to Render's
+`RENDER_EXTERNAL_URL`. Without Redis, background sweeps run every minute inside the web service. Both default
+to free plans — move the service to `starter` and the database to a paid plan for real use (free databases expire
+after 30 days and free services sleep when idle).
+
 ## Deploying to Vercel
 
 `vercel.json` sets root-relative build settings (project root directory: `camplo`): `npm run vercel-build` compiles
