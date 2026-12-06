@@ -256,6 +256,9 @@
 
   function render(soft) {
     if (window.CamploMarketing && window.CamploMarketing.renderIfRoute()) return;
+    // The public renderer runs before this app bundle; keep the authenticated app from
+    // starting its session check and routing a clean marketing URL to /#/login.
+    if (document.body.classList.contains('camplo-marketing') && !location.hash) return;
     var r = route(), top = r.parts[0];
     if (!soft) closeOverlay();
     document.body.classList.toggle('has-mnav', !PUBLIC[top]);
