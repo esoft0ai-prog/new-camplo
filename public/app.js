@@ -255,6 +255,7 @@
   var PUBLIC = { verify: 1, 'magic-link': 1, login: 1, signup: 1, forgot: 1, 'forgot-password': 1, 'reset-password': 1, pending: 1, share: 1, acknowledge: 1, 'accept-invite': 1 };
 
   function render(soft) {
+    if (window.CamploMarketing && window.CamploMarketing.renderIfRoute()) return;
     var r = route(), top = r.parts[0];
     if (!soft) closeOverlay();
     document.body.classList.toggle('has-mnav', !PUBLIC[top]);
@@ -274,7 +275,7 @@
     if (S.chatOpen && soft && isPhone()) refreshChat();
     tick(); tickSlow();
   }
-  window.addEventListener('hashchange', function () { render(); });
+  window.addEventListener('hashchange', function () { if (location.hash.indexOf('#/') === 0) render(); });
   function isPhone() { return window.matchMedia('(max-width: 767px)').matches; }
   var wasPhone = isPhone();
   window.addEventListener('resize', function () { var p = isPhone(); if (p !== wasPhone) { wasPhone = p; if (!p && (route().parts[0] === 'feed' || route().parts[0] === 'notes')) go('home'); else if (p) { S.ai = false; render(true); } else render(true); } });
@@ -1403,7 +1404,7 @@
     if (top === 'verify') return verifyView(q.get('token'));
     if (top === 'signup') return authWrap('<div style="text-align:center"><div class="h2">Create your workspace</div><div class="small">Self-serve. Live in minutes, not weeks.</div></div>' +
       '<form class="col gap16" data-form="signup">' + [['name', 'Name', 'text'], ['email', 'Email', 'email'], ['password', 'Password (min 8 characters)', 'password'], ['workspaceName', 'Workspace name', 'text']].map(function (f) { return '<div class="field"><label>' + f[1] + '</label><input class="input" name="' + f[0] + '" type="' + f[2] + '" required ' + (f[0] === 'password' ? 'minlength="8"' : '') + '/></div>'; }).join('') +
-      '<div class="field"><label>Plan</label><select class="select" name="plan"><option value="starter">Starter — ' + planPrice('starter') + '/mo</option><option value="growth" selected>Growth — ' + planPrice('growth') + '/mo</option><option value="watchtower">Watchtower — ' + planPrice('watchtower') + '/mo</option></select></div>' +
+      '<div class="field"><label>Plan</label><select class="select" name="plan"><option value="starter"' + (q.get('plan') !== 'watchtower' ? ' selected' : '') + '>Starter — ' + planPrice('starter') + '/mo</option><option value="watchtower"' + (q.get('plan') === 'watchtower' ? ' selected' : '') + '>Watchtower — ' + planPrice('watchtower') + '/mo</option></select></div>' +
       '<span class="errmsg hidden" id="formErr"></span><button class="btn btn-primary btn-full" type="submit">Create account</button></form><div class="small" style="text-align:center">Already have an account? <a href="#/login">Log in</a></div>');
     if (top === 'forgot' || top === 'forgot-password') return authWrap(S.forgotSent ? '<div class="h2" style="text-align:center">Check your email</div><p class="small" style="text-align:center">If an account exists for ' + esc(S.forgotSent) + ', you\'ll receive a reset link shortly.</p><a href="#/login" class="small" style="text-align:center">← Back to login</a>'
       : '<div class="h2" style="text-align:center">Reset your password</div><form class="col gap16" data-form="forgot"><div class="field"><label>Email</label><input class="input" name="email" type="email" required placeholder="you@company.com" /></div><button class="btn btn-primary btn-full" type="submit">Send reset link</button></form><a href="#/login" class="small" style="text-align:center">← Back to login</a>');
@@ -2474,7 +2475,7 @@
   fetch('/api/public/platform').then(function (r) { return r.ok ? r.json() : null; }).then(function (p) {
     if (!p) return;
     PF = p;
-    if (p.productName && p.productName !== 'Camplo') document.title = p.productName + ' — ' + (p.tagline || '');
+    if (p.productName && p.productName !== 'Camplo' && !document.body.classList.contains('camplo-marketing')) document.title = p.productName + ' — ' + (p.tagline || '');
     render(true);
   }, function () {});
   render();
