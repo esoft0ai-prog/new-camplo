@@ -196,7 +196,7 @@ export const FEATURE_PLAN: Record<Feature, Plan> = {
   ai_chat: 'growth', utm: 'growth', health_pulse: 'growth', early_warning: 'growth', benchmarking: 'growth',
   budget: 'growth', team_notes: 'growth', my_performance: 'growth', client_view: 'growth', morning_brief: 'growth',
   depth_selector: 'growth', campaign_logs: 'growth', win_signals: 'growth',
-  cross_tool_sla: 'watchtower', retrospective: 'watchtower', team_patterns: 'watchtower', level3: 'watchtower',
+  cross_tool_sla: 'watchtower', retrospective: 'starter', team_patterns: 'watchtower', level3: 'watchtower',
   level4: 'watchtower', unlimited_tools: 'watchtower',
 };
 export const hasFeature = (plan: Plan, f: Feature) => planAtLeast(plan, FEATURE_PLAN[f]);
@@ -207,7 +207,7 @@ export const PLAN_LIMITS: Record<Plan, { campaigns: number; deployments: number;
   watchtower: { campaigns: Infinity, deployments: Infinity, members: Infinity, connectedTools: Infinity },
   agency: { campaigns: Infinity, deployments: Infinity, members: Infinity, connectedTools: Infinity },
 };
-export const PLAN_PRICE: Record<Plan, number> = { starter: 97, growth: 197, watchtower: 347, agency: 597 };
+export const PLAN_PRICE: Record<Plan, number> = { starter: 97, growth: 197, watchtower: 247, agency: 597 };
 
 /** Monthly advanced-intelligence budget (USD of Deep+Strategic inference) per plan. */
 export const DEEP_BUDGET_USD: Record<Plan, number> = { starter: 0.5, growth: 6, watchtower: 20, agency: 40 };

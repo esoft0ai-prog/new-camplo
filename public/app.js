@@ -162,7 +162,7 @@
 
   // ================================================================ utils
   // ---------------------------------------------------------------- platform branding + prices (Super Admin settings)
-  var PF = { productName: 'Camplo', currency: 'USD', prices: { starter: 97, growth: 197, watchtower: 347, agency: 597 } };
+  var PF = { productName: 'Camplo', currency: 'USD', prices: { starter: 97, growth: 197, watchtower: 247, agency: 597 } };
   function brandify(html) {
     var n = PF.productName;
     if (!n || n === 'Camplo') return html;
@@ -706,7 +706,7 @@
     var c = camp(id);
     if (!c) return '<div class="page">' + empty('target', 'Campaign not found.', '', '<a class="btn btn-ghost" href="#/home">Back</a>') + '</div>';
     var tabs = [['overview', 'Overview'], ['leads', 'Leads'], ['pages', 'Pages'], ['insights', 'Insights'], ['forms', 'Forms', 1], ['notes', 'Notes'], ['meeting', 'Meeting notes'], ['logs', 'Logs'], ['sla', 'SLA']];
-    if (c.status === 'COMPLETE' && planOk('watchtower')) tabs.push(['retrospective', 'Retrospective']);
+    if (c.status === 'COMPLETE') tabs.push(['retrospective', 'Retrospective']);
     var head = '<div class="camp-head">' +
       '<div class="crumb"><a href="#/home">' + ic('back', 13) + ' Campaign</a> / ' + esc(user(c.owner).name) + ' <span class="mono" style="color:var(--text-muted);margin-left:8px">camp_' + c.id.slice(0, 8) + '</span></div>' +
       '<div class="spread wrap" style="margin-top:14px"><div class="row gap12 editable"><h1 class="h1" id="campName">' + esc(c.name) + '</h1>' + (can('campaigns.manage') ? '<button class="close pen" data-act="renameCampaign" data-id="' + c.id + '" aria-label="Edit name">' + ic('pen', 14) + '</button>' : '') + '</div>' +
@@ -1719,7 +1719,7 @@
   }
   function upgradeModal(target) {
     var price = planPrice(target);
-    var bullets = { growth: ['AI Chat and the Morning Intelligence Brief', 'UTM attribution, Health Pulse and 72-hour early warning', 'Budget tracking with CPL alerts and one connected tool'], watchtower: ['Diagnostic and strategic recommendations with full campaign memory', 'Cross-tool SLA monitoring and unlimited connected tools', 'Auto-generated Campaign Retrospectives with branded PDF'], agency: ['White-label retrospectives with your logo only', 'Client sub-accounts', 'Everything in Watchtower'] }[target] || [];
+    var bullets = { growth: ['AI Chat and the Morning Intelligence Brief', 'UTM attribution, Health Pulse and 72-hour early warning', 'Budget tracking with CPL alerts and one connected tool'], watchtower: ['Diagnostic and strategic recommendations with full campaign memory', 'Cross-tool SLA monitoring and unlimited connected tools'], agency: ['White label and client sub-accounts', 'One login across client workspaces', 'Everything in Watchtower'] }[target] || [];
     return modal('Upgrade to ' + cap(target), '<div class="row gap12"><span class="chip">Current: ' + cap(D.plan) + '</span>' + ic('chev', 14) + '<span class="chip chip-blue">' + cap(target) + '</span></div><ul class="small" style="line-height:1.9;margin:20px 0 0;padding-left:18px">' + bullets.map(function (b) { return '<li>' + b + '</li>'; }).join('') + '</ul><span class="errmsg hidden" id="upgErr"></span>',
       '<button class="linkbtn" data-act="close" style="margin-right:auto;color:var(--text-muted)">Maybe later</button>' + (target === 'agency' ? '<button class="btn btn-primary disabled" disabled>Agency plan arrives in v2</button>' : '<button class="btn btn-primary" data-act="doUpgrade" data-plan="' + target + '">Upgrade to ' + cap(target) + ' — ' + price + '/month</button>'));
   }
@@ -2137,7 +2137,7 @@
         break;
       case 'confirmComplete':
         done = busy(el);
-        api('/campaigns/' + id + '/complete', { method: 'POST' }).then(function () { closeOverlay(); toast('Generating your retrospective…', 'info'); inval('camp:retro:' + id); return loadCore().then(function () { go(planOk('watchtower') ? 'campaigns/' + id + '/retrospective' : 'campaigns/' + id + '/overview'); }); }, function (x) { done(); fail(x); });
+        api('/campaigns/' + id + '/complete', { method: 'POST' }).then(function () { closeOverlay(); toast('Generating your retrospective…', 'info'); inval('camp:retro:' + id); return loadCore().then(function () { go('campaigns/' + id + '/retrospective'); }); }, function (x) { done(); fail(x); });
         break;
       case 'editOverview': S.editingOverview = true; render(true); break;
       case 'cancelOverview': S.editingOverview = false; render(true); break;

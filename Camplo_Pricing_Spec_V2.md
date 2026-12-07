@@ -86,6 +86,7 @@ Three connected integration instances. Counted per account or workspace connecte
 - Intelligence depth selector (Economy / Standard / Deep / Frontier)
 - Level 1 (Alert narrative) and Level 2 (Tactical) recommendations
 - **Hindsight campaign memory — all plans.** Camplo retains every campaign's events, outcomes, and patterns from the first day. This history informs intelligence on every plan.
+- **Campaign Retrospective — all paid plans.** Generated when a campaign is completed and available as a downloadable branded PDF.
 
 **Team and operations:**
 - Team invitation and role management
@@ -129,7 +130,6 @@ Three connected integration instances. Counted per account or workspace connecte
 **Everything in Starter, plus:**
 - Unlimited connected tools
 - Cross-tool ownership monitoring (watches lead lifecycle across every connected tool after ownership is taken)
-- Campaign Retrospective (auto-generated on campaign close + downloadable branded PDF)
 - Team response pattern intelligence
 - **Level 3 (Diagnostic) recommendations** — multi-source root cause analysis, reasons across all connected signals
 - **Level 4 (Strategic) recommendations** — cross-campaign, long-horizon intelligence
@@ -158,7 +158,7 @@ Hindsight runs on all plans. What Watchtower adds is Level 3 and Level 4 recomme
 
 | From | To | What triggers it |
 |---|---|---|
-| Starter → Watchtower | $97 → $247 | Hit 3 campaigns, 3 seats, or 3 integrations. Or need Level 3/4 intelligence, unlimited tools, cross-tool ownership monitoring, or retrospectives. |
+| Starter → Watchtower | $97 → $247 | Hit 3 campaigns, 3 seats, or 3 integrations. Or need Level 3/4 intelligence, unlimited tools, or cross-tool ownership monitoring. |
 | Watchtower → Agency | $247 → $597 | Running campaigns for multiple clients and need sub-accounts and white label. |
 
 ---

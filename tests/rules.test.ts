@@ -109,7 +109,8 @@ describe('notes, money, deployments, plans', () => {
   it('plan gating', () => {
     expect(hasFeature('starter', 'ai_chat')).toBe(false);
     expect(hasFeature('growth', 'ai_chat')).toBe(true);
-    expect(hasFeature('growth', 'retrospective')).toBe(false);
+    expect(hasFeature('starter', 'retrospective')).toBe(true);
+    expect(hasFeature('growth', 'retrospective')).toBe(true);
     expect(hasFeature('watchtower', 'cross_tool_sla')).toBe(true);
     expect(recommendationLevelAllowed('starter', 2)).toBe(false);
     expect(recommendationLevelAllowed('growth', 3)).toBe(false);

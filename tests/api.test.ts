@@ -272,7 +272,7 @@ describe('tenant isolation', () => {
     const [l] = await db.select().from(s.leads).where(eq(s.leads.tenantId, tenantId)).limit(1);
     expect((await other.get(`/api/leads/${l.id}`)).status).toBe(404);
     expect((await other.post(`/api/leads/${l.id}/respond`)).status).toBe(404);
-    // Growth plan: retrospective is gated.
+    // Cross-workspace access to a retrospective is denied regardless of plan.
     const [c] = await db.select().from(s.campaigns).where(eq(s.campaigns.tenantId, tenantId)).limit(1);
     expect((await other.get(`/api/campaigns/${c.id}/retrospective`)).status).toBe(404);
   });

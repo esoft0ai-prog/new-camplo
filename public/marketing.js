@@ -100,11 +100,12 @@
 
   var faqs = [
     ['Can I change plans?', 'Yes. Upgrade or downgrade at any time.'],
-    ['What are the plan limits?', 'Starter includes 3 campaigns, 5 deployments, 3 team members, and 3 connected tools. Watchtower removes those scale limits and adds cross-tool ownership monitoring, campaign retrospectives, and Level 3/4 intelligence.'],
+    ['What are the plan limits?', 'Starter includes 3 campaigns, 5 deployments, 3 team members, and 3 connected tools. Watchtower removes those scale limits and adds cross-tool ownership monitoring plus Level 3/4 intelligence. Campaign retrospectives are included on every plan.'],
     ['What happens when I hit my plan limit?', 'You see an upgrade prompt. Lead visibility and ownership timers keep working regardless.'],
     ['Do I need my own AI API key?', 'No. Every paid plan includes a monthly AI credit allowance funded by Camplo. When credits run out, you can top up immediately or connect your own API key to keep using AI features. Rule-based monitoring continues regardless. BYOK is also available as a voluntary override on any plan at any time.'],
     ['What is cross-tool ownership monitoring?', 'After a lead is owned in Camplo, Camplo keeps watching it across your connected tools and surfaces where it stalls. This is available on Watchtower.'],
     ['What is campaign memory?', 'Camplo retains every campaign’s events, outcomes, and patterns from day one — on all plans. This history informs the intelligence on every plan. Watchtower adds Level 3 and Level 4 recommendations — diagnostic and strategic intelligence that actively reasons across your full campaign history and all connected tools.'],
+    ['Are campaign retrospectives included?', 'Yes. Every paid plan can generate and download a branded Campaign Retrospective when a campaign is completed.'],
     ['What is the Agency plan?', 'Watchtower for operators running campaigns for multiple clients. Your brand, their workspace — white label and unlimited client sub-accounts. $597/month. Coming soon.'],
   ];
 

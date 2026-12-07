@@ -65,7 +65,7 @@ describe('Super Admin platform settings', () => {
     const pub = (await request(app).get('/api/public/platform')).body;
     expect(pub.prices.starter).toBe(49);
     expect(pub.prices.growth).toBe(149);
-    expect(pub.prices.watchtower).toBe(347); // untouched plans keep their defaults
+    expect(pub.prices.watchtower).toBe(247); // untouched plans keep their defaults
     expect(pub.extraDeploymentMonthly).toBe(9);
 
     const email = `lim-${Date.now()}@example.com`;
