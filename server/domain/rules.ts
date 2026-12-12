@@ -202,7 +202,7 @@ export const FEATURE_PLAN: Record<Feature, Plan> = {
 export const hasFeature = (plan: Plan, f: Feature) => planAtLeast(plan, FEATURE_PLAN[f]);
 
 export const PLAN_LIMITS: Record<Plan, { campaigns: number; deployments: number; members: number; connectedTools: number }> = {
-  starter: { campaigns: 3, deployments: 5, members: 3, connectedTools: 0 },
+  starter: { campaigns: 3, deployments: 5, members: 3, connectedTools: 3 },
   growth: { campaigns: 10, deployments: Infinity, members: Infinity, connectedTools: 1 },
   watchtower: { campaigns: Infinity, deployments: Infinity, members: Infinity, connectedTools: Infinity },
   agency: { campaigns: Infinity, deployments: Infinity, members: Infinity, connectedTools: Infinity },
