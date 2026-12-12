@@ -1391,7 +1391,17 @@
   }
 
   // ================================================================ public screens (auth, share, acknowledge)
-  function authWrap(inner) { return '<div class="auth"><div class="auth-card"><div class="auth-logo">C<span>.</span></div>' + inner + '</div></div>'; }
+  function authWrap(inner, className) { return '<div class="auth"><div class="auth-card' + (className ? ' ' + className : '') + '"><div class="auth-logo">C<span>.</span></div>' + inner + '</div></div>'; }
+  function signupPlanDetails(plan) {
+    var watchtower = plan === 'watchtower';
+    var name = watchtower ? 'Watchtower' : 'Starter';
+    var details = watchtower
+      ? ['Unlimited campaigns, deployments, team seats, and connected integrations', 'Cross-tool ownership monitoring', 'Level 3 diagnostic and Level 4 strategic recommendations', 'Campaign Retrospectives on every completed campaign']
+      : ['3 active campaigns, 5 deployments, 3 team seats, and 3 connected integrations', 'Full Camplo experience, including Campaign Retrospectives', 'Additional deployments: $15/month each beyond the 5 included'];
+    return '<section class="signup-plan-summary" aria-live="polite"><div class="spread wrap"><div><div class="label">SELECTED PLAN</div><div class="h3" style="margin:4px 0 0">' + name + '</div></div><div class="signup-plan-price">' + planPrice(plan) + '<span>/month</span></div></div>' +
+      '<ul>' + details.map(function (item) { return '<li>' + item + '</li>'; }).join('') + '</ul><a href="/pricing">Compare all plans →</a></section>' +
+      '<div class="signup-agency-note"><b>Agency · ' + planPrice('agency') + '/month · Coming soon</b><span>White label and client workspaces for agencies.</span></div>';
+  }
   function publicScreen(top, r) {
     var q = r.query;
     if (top === 'login') return authWrap('<div style="text-align:center"><div class="h2">Welcome back</div><div class="small">See everything. Miss nothing.</div></div>' +
@@ -1407,8 +1417,9 @@
     if (top === 'verify') return verifyView(q.get('token'));
     if (top === 'signup') return authWrap('<div style="text-align:center"><div class="h2">Create your workspace</div><div class="small">Self-serve. Live in minutes, not weeks.</div></div>' +
       '<form class="col gap16" data-form="signup">' + [['name', 'Name', 'text'], ['email', 'Email', 'email'], ['password', 'Password (min 8 characters)', 'password'], ['workspaceName', 'Workspace name', 'text']].map(function (f) { return '<div class="field"><label>' + f[1] + '</label><input class="input" name="' + f[0] + '" type="' + f[2] + '" required ' + (f[0] === 'password' ? 'minlength="8"' : '') + '/></div>'; }).join('') +
-      '<div class="field"><label>Plan</label><select class="select" name="plan"><option value="starter"' + (q.get('plan') !== 'watchtower' ? ' selected' : '') + '>Starter — ' + planPrice('starter') + '/mo</option><option value="watchtower"' + (q.get('plan') === 'watchtower' ? ' selected' : '') + '>Watchtower — ' + planPrice('watchtower') + '/mo</option></select></div>' +
-      '<span class="errmsg hidden" id="formErr"></span><button class="btn btn-primary btn-full" type="submit">Create account</button></form><div class="small" style="text-align:center">Already have an account? <a href="#/login">Log in</a></div>');
+      '<div class="field"><label for="signupPlan">Choose your plan</label><select class="select" name="plan" id="signupPlan"><option value="starter"' + (q.get('plan') !== 'watchtower' ? ' selected' : '') + '>Starter — ' + planPrice('starter') + '/mo</option><option value="watchtower"' + (q.get('plan') === 'watchtower' ? ' selected' : '') + '>Watchtower — ' + planPrice('watchtower') + '/mo</option></select></div>' +
+      '<div id="signupPlanSummary">' + signupPlanDetails(q.get('plan') === 'watchtower' ? 'watchtower' : 'starter') + '</div>' +
+      '<span class="errmsg hidden" id="formErr"></span><button class="btn btn-primary btn-full" type="submit">Create account</button></form><div class="small" style="text-align:center">Already have an account? <a href="#/login">Log in</a></div>', 'auth-card-signup');
     if (top === 'forgot' || top === 'forgot-password') return authWrap(S.forgotSent ? '<div class="h2" style="text-align:center">Check your email</div><p class="small" style="text-align:center">If an account exists for ' + esc(S.forgotSent) + ', you\'ll receive a reset link shortly.</p><a href="#/login" class="small" style="text-align:center">← Back to login</a>'
       : '<div class="h2" style="text-align:center">Reset your password</div><form class="col gap16" data-form="forgot"><div class="field"><label>Email</label><input class="input" name="email" type="email" required placeholder="you@company.com" /></div><button class="btn btn-primary btn-full" type="submit">Send reset link</button></form><a href="#/login" class="small" style="text-align:center">← Back to login</a>');
     if (top === 'reset-password') return authWrap(S.resetDone ? '<div class="h2" style="text-align:center">Password reset successfully.</div><a class="btn btn-primary btn-full" href="#/login">Sign in</a>'
@@ -1856,6 +1867,10 @@
 
   document.addEventListener('change', function (e) {
     var t = e.target;
+    if (t.id === 'signupPlan') {
+      var summary = document.getElementById('signupPlanSummary');
+      if (summary) summary.innerHTML = signupPlanDetails(t.value);
+    }
     if (t.hasAttribute('data-filter')) {
       S.leadFilter[t.getAttribute('data-filter')] = t.value;
       render(true);
