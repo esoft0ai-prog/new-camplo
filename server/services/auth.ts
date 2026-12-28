@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import { effectivePermissions } from '../domain/permissions.js';
 import { platform } from '../lib/platform.js';
 import { createCheckout } from '../lib/polar.js';
@@ -11,6 +11,7 @@ import { emails, sendMail } from '../lib/mailer.js';
 import { fail, type BaseContext } from '../lib/orpc.js';
 import { ensureBank } from '../ai/memory.js';
 import { logWorkspace } from './effects.js';
+import { randomInt } from 'node:crypto';
 
 const REFRESH_MAX_AGE = 30 * 24 * 3600;
 
@@ -31,6 +32,8 @@ export function nextRoute(t: typeof tenants.$inferSelect): string {
 
 // Simple in-memory login throttle: 10 attempts / 15 min per email+ip.
 const attempts = new Map<string, { n: number; until: number }>();
+const signupCodeAttempts = new Map<string, { n: number; until: number }>();
+const signupResends = new Map<string, { n: number; sentAt: number; until: number }>();
 
 export async function login(ctx: BaseContext, email: string, password: string) {
   const key = `${email.toLowerCase()}|${ctx.ip}`;
@@ -115,22 +118,82 @@ export async function signup(ctx: BaseContext, input: { name: string; email: str
   const email = input.email.toLowerCase();
   const [exists] = await ctx.db.select({ id: tenants.id }).from(tenants).where(eq(tenants.ownerEmail, email));
   if (exists) throw fail.conflict('An account with this email already exists.', 'duplicate_email');
-  const autoActivate = (await platform(ctx.db)).signup.autoActivate;
   const tenant = await ctx.db.transaction(async (tx) => {
     const [t] = await tx.insert(tenants).values({
       businessName: input.workspaceName, ownerName: input.name, ownerEmail: email, notificationEmail: email, plan: input.plan,
-      status: autoActivate ? 'active' : 'pending_activation', activatedAt: autoActivate ? new Date() : null, storageQuotaBytes: config.defaultStorageQuotaBytes,
+      status: 'pending_activation', activatedAt: null, storageQuotaBytes: config.defaultStorageQuotaBytes,
     }).returning();
-    await tx.insert(users).values({ tenantId: t.id, email, name: input.name, role: 'owner', passwordHash: await hashPassword(input.password), joinedAt: new Date() });
+    const [owner] = await tx.insert(users).values({ tenantId: t.id, email, name: input.name, role: 'owner', passwordHash: await hashPassword(input.password), joinedAt: new Date() }).returning();
     await tx.insert(aiProviderConfigs).values({ tenantId: t.id });
-    return t;
+    return { tenant: t, owner };
   });
-  await logWorkspace(ctx.db, tenant.id, null, `Workspace created by ${input.name}`);
-  if (autoActivate) await ensureBank(tenant.id, tenant.businessName);
-  // Payment happens on Polar checkout; the Polar webhook records the order. No auto-login after signup.
+  await logWorkspace(ctx.db, tenant.tenant.id, null, `Workspace created by ${input.name}`);
+  const code = String(randomInt(100_000, 1_000_000));
+  await ctx.db.insert(oneTimeTokens).values({
+    tenantId: tenant.tenant.id, purpose: 'signup_verification', tokenHash: await hashPassword(code), userId: tenant.owner.id,
+    expiresAt: new Date(Date.now() + 10 * 60_000),
+  });
+  const emailSent = await sendMail(emails.signupVerification(email, code));
+  return { next: '/verify-signup', email, emailSent };
+}
+
+export async function resendSignupCode(ctx: BaseContext, emailInput: string) {
+  const email = emailInput.trim().toLowerCase();
+  const key = `${email}|${ctx.ip}`;
+  const now = Date.now();
+  const current = signupResends.get(key);
+  if (current && current.until > now && (current.n >= 5 || now - current.sentAt < 60_000)) return { ok: true, emailSent: false };
+  signupResends.set(key, { n: current && current.until > now ? current.n + 1 : 1, sentAt: now, until: now + 60 * 60_000 });
+  const [row] = await ctx.db.select({ user: users, tenant: tenants }).from(users).innerJoin(tenants, eq(tenants.id, users.tenantId))
+    .where(and(sql`lower(${users.email}) = ${email}`, isNull(users.removedAt), isNull(users.invitationToken)));
+  if (!row) return { ok: true, emailSent: false };
+  const verified = await ctx.db.select({ id: oneTimeTokens.id }).from(oneTimeTokens)
+    .where(and(eq(oneTimeTokens.userId, row.user.id), sql`${oneTimeTokens.purpose} in ('signup_verification', 'signup_email_confirmation')`, isNotNull(oneTimeTokens.usedAt))).limit(1);
+  if (verified.length) return { ok: true, emailSent: false };
+  const prior = await ctx.db.select({ id: oneTimeTokens.id }).from(oneTimeTokens)
+    .where(and(eq(oneTimeTokens.userId, row.user.id), eq(oneTimeTokens.purpose, 'signup_verification'))).limit(1);
+  const purpose = prior.length ? 'signup_verification' : 'signup_email_confirmation';
+  await ctx.db.update(oneTimeTokens).set({ usedAt: new Date() })
+    .where(and(eq(oneTimeTokens.userId, row.user.id), sql`${oneTimeTokens.purpose} in ('signup_verification', 'signup_email_confirmation')`, isNull(oneTimeTokens.usedAt)));
+  const code = String(randomInt(100_000, 1_000_000));
+  await ctx.db.insert(oneTimeTokens).values({
+    tenantId: row.tenant.id, purpose, tokenHash: await hashPassword(code), userId: row.user.id,
+    expiresAt: new Date(now + 10 * 60_000),
+  });
+  return { ok: true, emailSent: await sendMail(emails.signupVerification(email, code)) };
+}
+
+export async function verifySignupCode(ctx: BaseContext, emailInput: string, code: string) {
+  const email = emailInput.trim().toLowerCase();
+  const key = `${email}|${ctx.ip}`;
+  const now = Date.now();
+  const attempt = signupCodeAttempts.get(key);
+  if (attempt && attempt.until > now && attempt.n >= 8) throw fail.rateLimited('Too many code attempts. Request a new code and try again later.');
+  const record = { n: attempt && attempt.until > now ? attempt.n + 1 : 1, until: attempt && attempt.until > now ? attempt.until : now + 15 * 60_000 };
+  signupCodeAttempts.set(key, record);
+  const [row] = await ctx.db.select({ user: users, tenant: tenants }).from(users).innerJoin(tenants, eq(tenants.id, users.tenantId))
+    .where(and(sql`lower(${users.email}) = ${email}`, isNull(users.removedAt), isNull(users.invitationToken)));
+  const tokens = row ? await ctx.db.select().from(oneTimeTokens).where(and(
+    eq(oneTimeTokens.userId, row.user.id), sql`${oneTimeTokens.purpose} in ('signup_verification', 'signup_email_confirmation')`, isNull(oneTimeTokens.usedAt), gt(oneTimeTokens.expiresAt, new Date()),
+  )) : [];
+  let token: (typeof tokens)[number] | undefined;
+  for (const candidate of tokens) if (await checkPassword(code, candidate.tokenHash)) { token = candidate; break; }
+  if (!row || !token) throw fail.unauthorized('That confirmation code is invalid or expired. Request a new one and try again.');
+  const [used] = await ctx.db.update(oneTimeTokens).set({ usedAt: new Date() })
+    .where(and(eq(oneTimeTokens.id, token.id), isNull(oneTimeTokens.usedAt), gt(oneTimeTokens.expiresAt, new Date()))).returning({ id: oneTimeTokens.id });
+  if (!used) throw fail.unauthorized('That confirmation code is invalid or expired. Request a new one and try again.');
+  signupCodeAttempts.delete(key);
+  const newSignup = token.purpose === 'signup_verification';
+  const settings = await platform(ctx.db);
+  if (settings.signup.autoActivate && row.tenant.status === 'pending_activation') {
+    const [active] = await ctx.db.update(tenants).set({ status: 'active', activatedAt: new Date() }).where(eq(tenants.id, row.tenant.id)).returning();
+    await ensureBank(active.id, active.businessName);
+  }
   let checkoutUrl: string | null = null;
-  try { checkoutUrl = await createCheckout({ plan: input.plan, email, tenantId: tenant.id }); } catch (e) { console.error('[polar]', (e as Error).message); }
-  return { next: autoActivate ? '/login' : '/pending', checkoutUrl };
+  if (newSignup) {
+    try { checkoutUrl = await createCheckout({ plan: row.tenant.plan, email, tenantId: row.tenant.id }); } catch (e) { console.error('[polar]', (e as Error).message); }
+  }
+  return { next: settings.signup.autoActivate ? '/login' : '/pending', checkoutUrl };
 }
 
 /** Never confirms or denies whether the account exists. */

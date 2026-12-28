@@ -252,7 +252,7 @@
   }
   function go(path) { if (location.hash === '#/' + path) render(); else location.hash = '#/' + path; }
 
-  var PUBLIC = { verify: 1, 'magic-link': 1, login: 1, signup: 1, forgot: 1, 'forgot-password': 1, 'reset-password': 1, pending: 1, share: 1, acknowledge: 1, 'accept-invite': 1 };
+  var PUBLIC = { verify: 1, 'verify-signup': 1, 'magic-link': 1, login: 1, signup: 1, forgot: 1, 'forgot-password': 1, 'reset-password': 1, pending: 1, share: 1, acknowledge: 1, 'accept-invite': 1 };
 
   function render(soft) {
     if (window.CamploMarketing && window.CamploMarketing.renderIfRoute()) return;
@@ -1415,6 +1415,11 @@
     if (top === 'magic-link') return authWrap(S.magicSent ? '<div class="h2" style="text-align:center">Check your email</div><p class="small" style="text-align:center">If an account exists for ' + esc(S.magicSent) + ', a sign-in link is on its way. It works once and expires in 15 minutes.</p><a href="#/login" class="small" style="text-align:center">← Back to login</a>'
       : '<div class="h2" style="text-align:center">Sign in with a link</div><form class="col gap16" data-form="magic"><div class="field"><label>Email</label><input class="input" name="email" type="email" required placeholder="you@company.com" /></div><span class="errmsg hidden" id="formErr"></span><button class="btn btn-primary btn-full" type="submit">Email me a link</button></form><a href="#/login" class="small" style="text-align:center">← Back to password sign-in</a>');
     if (top === 'verify') return verifyView(q.get('token'));
+    if (top === 'verify-signup') return authWrap('<div style="text-align:center"><div class="h2">Confirm your email</div><div class="small">Enter the six-digit code we sent to ' + esc(S.signupEmail || 'your email address') + '. It expires in 10 minutes.</div></div>' +
+      (S.signupEmailSent === false ? '<div class="banner amber">We could not send the code. Ask the administrator to configure SMTP in Super Admin → Email, then use Resend confirmation code.</div>' : '') +
+      (!S.signupEmail ? '<div class="banner amber">Enter the address you used to sign up to request a fresh code.</div>' : '') +
+      '<form class="col gap16" data-form="verify-signup"><div class="field"><label>Email</label><input class="input" name="email" type="email" required value="' + esc(S.signupEmail || '') + '" /></div><div class="field"><label>Confirmation code</label><input class="input mono" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" minlength="6" required placeholder="000000" /></div><span class="errmsg hidden" id="formErr"></span><button class="btn btn-primary btn-full" type="submit">Confirm email</button></form>' +
+      '<button class="linkbtn" style="align-self:center" data-act="resendSignupCode">Resend confirmation code</button><div class="small" style="text-align:center">Already confirmed? <a href="#/login">Log in</a></div>');
     if (top === 'signup') return authWrap('<div style="text-align:center"><div class="h2">Create your workspace</div><div class="small">Self-serve. Live in minutes, not weeks.</div></div>' +
       '<form class="col gap16" data-form="signup">' + [['name', 'Name', 'text'], ['email', 'Email', 'email'], ['password', 'Password (min 8 characters)', 'password'], ['workspaceName', 'Workspace name', 'text']].map(function (f) { return '<div class="field"><label>' + f[1] + '</label><input class="input" name="' + f[0] + '" type="' + f[2] + '" required ' + (f[0] === 'password' ? 'minlength="8"' : '') + '/></div>'; }).join('') +
       '<div class="field"><label for="signupPlan">Choose your plan</label><select class="select" name="plan" id="signupPlan"><option value="starter"' + (q.get('plan') !== 'watchtower' ? ' selected' : '') + '>Starter — ' + planPrice('starter') + '/mo</option><option value="watchtower"' + (q.get('plan') === 'watchtower' ? ' selected' : '') + '>Watchtower — ' + planPrice('watchtower') + '/mo</option></select></div>' +
@@ -1425,7 +1430,7 @@
     if (top === 'reset-password') return authWrap(S.resetDone ? '<div class="h2" style="text-align:center">Password reset successfully.</div><a class="btn btn-primary btn-full" href="#/login">Sign in</a>'
       : '<div class="h2" style="text-align:center">Choose a new password</div><form class="col gap16" data-form="reset"><input type="hidden" name="token" value="' + esc(q.get('token') || '') + '"/><div class="field"><label>New password</label><input class="input" name="p1" type="password" minlength="8" required /></div><div class="field"><label>Confirm password</label><input class="input" name="p2" type="password" minlength="8" required /><span class="errmsg hidden" id="formErr"></span></div><button class="btn btn-primary btn-full" type="submit">Reset password</button></form>');
     if (top === 'accept-invite') return authWrap('<div class="h2" style="text-align:center">Join your team on Camplo</div><form class="col gap16" data-form="accept"><input type="hidden" name="token" value="' + esc(q.get('token') || '') + '"/><div class="field"><label>Your name</label><input class="input" name="name" /></div><div class="field"><label>Choose a password</label><input class="input" name="password" type="password" minlength="8" required /></div><span class="errmsg hidden" id="formErr"></span><button class="btn btn-primary btn-full" type="submit">Accept invite</button></form>');
-    if (top === 'pending') return authWrap('<div class="h2" style="text-align:center">Your account is under review</div><p class="small" style="text-align:center">Payment received. We activate new workspaces within one business day — you\'ll get an email as soon as yours is live.</p><a href="#/login" class="small" style="text-align:center">Back to login</a>');
+    if (top === 'pending') return authWrap('<div class="h2" style="text-align:center">Your email is confirmed</div><p class="small" style="text-align:center">Your workspace is waiting for activation. You\'ll get an email when it is ready to use.</p><a href="#/login" class="small" style="text-align:center">Back to login</a>');
     if (top === 'share') return clientView(r.parts[1]);
     if (top === 'acknowledge') return ackView(q.get('token'));
     return '';
@@ -1850,8 +1855,14 @@
       }, function (x) { err(x.message); });
     } else if (kind === 'signup') {
       api('/auth/signup', { method: 'POST', body: data }).then(function (r) {
+        S.signupEmail = r.email || data.email;
+        S.signupEmailSent = !!r.emailSent;
+        go('verify-signup');
+      }, function (x) { err(x.message); });
+    } else if (kind === 'verify-signup') {
+      api('/auth/signup/verify', { method: 'POST', body: { email: data.email, code: data.code } }).then(function (r) {
         if (r.checkoutUrl) { location.href = r.checkoutUrl; return; }
-        if (r.next === '/login') { S.flash = 'Workspace created — sign in to continue.'; go('login'); } else go('pending');
+        if (r.next === '/login') { S.flash = 'Email confirmed. Your workspace is ready — sign in to continue.'; go('login'); } else go('pending');
       }, function (x) { err(x.message); });
     } else if (kind === 'magic') {
       api('/auth/magic-link', { method: 'POST', body: { email: data.email } }).then(function () { S.magicSent = data.email; render(); }, function (x) { err(x.message); });
@@ -1951,6 +1962,18 @@
     if (el.hasAttribute('data-cmd')) { e.preventDefault(); var cmd = el.getAttribute('data-cmd'); document.execCommand(cmd, false, cmd === 'hiliteColor' ? '#1A2560' : cmd === 'createLink' ? prompt('Link URL (https://…)', 'https://') : null); return; }
     if (el.matches('a[data-link]')) { closeOverlay(); return; }
     var act = el.getAttribute('data-act');
+    if (act === 'resendSignupCode') {
+      var emailInput = document.querySelector('form[data-form="verify-signup"] input[name="email"]');
+      if (!emailInput || !emailInput.value) { toast('Enter your signup email first.', 'error'); return; }
+      el.disabled = true;
+      api('/auth/signup/resend', { method: 'POST', body: { email: emailInput.value } }).then(function (r) {
+        S.signupEmail = emailInput.value;
+        S.signupEmailSent = !!r.emailSent;
+        toast(r.emailSent ? 'A new confirmation code was sent.' : 'Email was not sent. Check the Super Admin email settings and try again.', r.emailSent ? '' : 'error');
+        render(true);
+      }, function (x) { toast(x.message, 'error'); }).then(function () { el.disabled = false; });
+      return;
+    }
     if (!act && el.hasAttribute('data-go')) { e.preventDefault(); closeOverlay(); go(el.getAttribute('data-go')); return; }
     if (el.tagName === 'A' && el.getAttribute('href') === '#') e.preventDefault();
     var id = el.getAttribute('data-id'), v = el.getAttribute('data-v');

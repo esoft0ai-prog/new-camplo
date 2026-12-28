@@ -7,7 +7,7 @@ export interface Mail { to: string; subject: string; text: string; html?: string
 /** Last messages sent — inspected by tests and useful in local dev. */
 export const outbox: Mail[] = [];
 
-export async function sendMail(m: Mail): Promise<void> {
+export async function sendMail(m: Mail): Promise<boolean> {
   const p = await platform();
   // Branding: the Super Admin's product name replaces "Camplo" in every template.
   const brand = p.branding.productName;
@@ -23,21 +23,23 @@ export async function sendMail(m: Mail): Promise<void> {
     try {
       const t = await smtp(e);
       await t.sendMail({ from, to: m.to, subject: m.subject, text: m.text, html: m.html });
+      return true;
     } catch (err) {
       console.error('[mail] smtp send failed', (err as Error).message);
+      return false;
     }
-    return;
   }
   if (!e.resendApiKey) {
     if (config.env !== 'test') console.info(`[mail] to=${m.to} subject="${m.subject}"`);
-    return;
+    return false;
   }
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { Authorization: `Bearer ${e.resendApiKey}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ from, to: m.to, subject: m.subject, text: m.text, html: m.html }),
   });
-  if (!res.ok) console.error(`[mail] send failed ${res.status}`);
+  if (!res.ok) { console.error(`[mail] send failed ${res.status}`); return false; }
+  return true;
 }
 
 /** Sends one message and reports failure to the caller (Super Admin "send test email"). */
@@ -73,6 +75,10 @@ async function smtp(e: PlatformSettings['email']): Promise<Transporter> {
 }
 
 export const emails = {
+  signupVerification: (to: string, code: string): Mail => ({
+    to, subject: 'Your Camplo confirmation code',
+    text: `Your Camplo confirmation code is ${code}. It expires in 10 minutes. If you did not create a Camplo account, you can ignore this email.`,
+  }),
   resetPassword: (to: string, link: string): Mail => ({
     to, subject: 'Reset your Camplo password',
     text: `Click the link below to choose a new password. This link expires in ${Math.round(config.passwordResetExpirySeconds / 60)} minutes.\n\n${link}`,

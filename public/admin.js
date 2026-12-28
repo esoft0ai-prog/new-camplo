@@ -174,7 +174,8 @@
       body = '<div class="small" style="margin-bottom:16px">A platform-wide bot used by workspaces that haven\'t connected their own. Saving a token registers the webhook automatically.</div><div class="form-grid">' +
         secretField('telegram', 'botToken', 'Bot token') + secretField('telegram', 'webhookSecret', 'Webhook secret') + '</div>';
     } else if (sec === 'signup') {
-      body = toggle('autoActivate', 'Activate new workspaces automatically', v.autoActivate, 'Off = new signups wait in Pending until you activate them (ADL D-27).') +
+      body = '<div class="small" style="margin-bottom:16px">New signups must confirm their email with a one-time code. Set SMTP below in Email (or a Resend API key) so the code can be delivered.</div>' +
+        toggle('autoActivate', 'Activate new workspaces automatically', v.autoActivate, 'Off = confirmed signups wait in Pending until you activate them.') +
         '<div class="field" style="max-width:260px;margin-top:12px"><label>Default plan on the signup form</label><select class="select" data-k="defaultPlan">' + ['starter', 'growth', 'watchtower'].map(function (p) { return '<option value="' + p + '"' + (v.defaultPlan === p ? ' selected' : '') + '>' + cap(p) + '</option>'; }).join('') + '</select></div>';
     }
     var tests = { billing: testBtn('billing'), ai: testBtn('ai'), telegram: testBtn('telegram') }[sec] || '';

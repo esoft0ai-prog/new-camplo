@@ -68,7 +68,7 @@ function defaults(): PlatformSettings {
     },
     ai: { openRouterApiKey: config.openRouterApiKey, defaultProvider: config.defaultAiProvider, models: { ...config.models } },
     telegram: { botToken: config.telegramBotToken, webhookSecret: config.telegramWebhookSecret },
-    signup: { autoActivate: process.env.AUTO_ACTIVATE === 'true', defaultPlan: 'growth' },
+    signup: { autoActivate: process.env.AUTO_ACTIVATE !== 'false', defaultPlan: 'growth' },
   };
 }
 

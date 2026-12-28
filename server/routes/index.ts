@@ -43,6 +43,10 @@ const authRoutes = {
     name: z.string().min(1).max(255), email: z.string().email(), password: z.string().min(8), workspaceName: z.string().min(1).max(255),
     plan: z.enum(['starter', 'growth', 'watchtower']).default('growth'),
   })).handler(({ input, context }) => auth.signup(context, input)),
+  verifySignup: pub.route(r('POST', '/auth/signup/verify')).input(z.object({ email: z.string().email(), code: z.string().regex(/^\d{6}$/) }))
+    .handler(({ input, context }) => auth.verifySignupCode(context, input.email, input.code)),
+  resendSignupCode: pub.route(r('POST', '/auth/signup/resend')).input(z.object({ email: z.string().email() }))
+    .handler(({ input, context }) => auth.resendSignupCode(context, input.email)),
   login: pub.route(r('POST', '/auth/login')).input(z.object({ email: z.string().email(), password: z.string().min(1) }))
     .handler(({ input, context }) => auth.login(context, input.email, input.password)),
   magicLink: pub.route(r('POST', '/auth/magic-link')).input(z.object({ email: z.string().email() })).handler(({ input, context }) => auth.requestMagicLink(context.db, input.email)),
