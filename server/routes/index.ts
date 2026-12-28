@@ -388,6 +388,8 @@ const adminRoutes = {
     .handler(({ input, context }) => admin.setAccountPricing(context.db, context.adminId, input.id, input.monthlyFee)),
   note: adminAuthed.route(r('POST', '/admin/api/accounts/{id}/note')).input(z.object({ id, note: z.string().min(1).max(5000) }))
     .handler(({ input, context }) => admin.addAccountNote(context.db, context.adminId, input.id, input.note)),
+  deleteAccount: adminAuthed.route(r('DELETE', '/admin/api/accounts/{id}')).input(z.object({ id, confirmOwnerEmail: z.string().email() }))
+    .handler(({ input, context }) => admin.deleteAccount(context.db, context.adminId, input.id, input.confirmOwnerEmail)),
   updateAccount: adminAuthed.route(r('PATCH', '/admin/api/accounts/{id}')).input(z.object({
     id, businessName: z.string().trim().min(1).max(255).optional(), ownerName: z.string().trim().min(1).max(255).optional(), ownerEmail: z.string().email().optional(),
     plan: plan.optional(), storageQuotaGb: z.number().min(0.1).max(10_000).optional(), monthlyFee: z.number().min(0).nullable().optional(),

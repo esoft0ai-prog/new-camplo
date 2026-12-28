@@ -114,6 +114,7 @@
       field('SLA threshold (minutes)', 'a_sla', d.slaThresholdMinutes, 'type="number" min="1"') +
       '</div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn btn-primary btn-sm" data-act="saveAccount" data-id="' + d.id + '">Save changes</button></div></div>' +
       '<div class="card" style="margin-top:16px"><div class="label">Internal note</div><textarea class="input" id="note" style="margin-top:8px" placeholder="Visible to Super Admins only"></textarea><div class="row" style="justify-content:flex-end;margin-top:8px"><button class="btn btn-primary btn-sm" data-act="note" data-id="' + d.id + '">Add note</button></div></div>' +
+      '<div class="card danger" style="margin-top:16px"><div class="h3">Delete account</div><div class="small" style="margin-top:8px">Permanently removes this Camplo workspace, team, campaigns, leads, pages and stored files. This cannot be undone. Cancel any active Bachs subscription separately first; this action does not cancel billing or remove external DNS records.</div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn btn-danger btn-sm" data-act="deleteAccount" data-id="' + d.id + '">Delete account</button></div></div>' +
       '<div class="label" style="margin:24px 0 8px">History</div>' + historyList(d.history) + '</div></aside>';
   }
 
@@ -375,6 +376,19 @@
         if (sla) body.slaThresholdMinutes = Number(sla);
         el.disabled = true;
         api('/admin/api/accounts/' + id, { method: 'PATCH', body: body }).then(function (d) { toast('Account updated'); S.detail = d; overlay.innerHTML = detailDrawer(d); load(); }, function (x) { el.disabled = false; toast(x.message, 'error'); });
+        break;
+      case 'deleteAccount':
+        if (!S.detail || S.detail.id !== id) break;
+        var ownerEmail = prompt('Permanently delete "' + S.detail.businessName + '" and its Camplo data? First type the account owner email (' + S.detail.ownerEmail + ').');
+        if (ownerEmail === null || ownerEmail.trim().toLowerCase() !== S.detail.ownerEmail.toLowerCase()) {
+          if (ownerEmail !== null) toast('Owner email did not match; account was not deleted.', 'error');
+          break;
+        }
+        if (!confirm('Final confirmation: permanently delete this account and its hosted files? Cancel any active Bachs subscription separately first. This cannot be undone.')) break;
+        el.disabled = true;
+        api('/admin/api/accounts/' + id, { method: 'DELETE', body: { confirmOwnerEmail: ownerEmail.trim() } }).then(function () {
+          overlay.innerHTML = ''; S.detail = null; toast('Account permanently deleted'); load();
+        }, function (x) { el.disabled = false; toast(x.message, 'error'); });
         break;
       case 'note':
         var note = $('note').value.trim();

@@ -16,6 +16,7 @@ import { config } from '../lib/config.js';
 import { decrypt, encrypt, safeEqual } from '../lib/crypto.js';
 import { emails, sendMail } from '../lib/mailer.js';
 import { fail } from '../lib/orpc.js';
+import { storageFor } from '../lib/storage.js';
 import { ensureBank } from '../ai/memory.js';
 import { webhookState } from '../domain/rules.js';
 
@@ -133,6 +134,32 @@ export async function setAccountPricing(db: DB, adminId: string, id: string, mon
 
 export async function addAccountNote(db: DB, adminId: string, id: string, note: string) {
   await logAdmin(db, adminId, 'note', id, note);
+  return { ok: true };
+}
+
+/** Permanently remove a tenant after an exact owner-email confirmation. */
+export async function deleteAccount(db: DB, adminId: string, id: string, confirmOwnerEmail: string) {
+  const [t] = await db.select().from(tenants).where(eq(tenants.id, id));
+  if (!t) throw fail.notFound('Account not found.');
+  if (confirmOwnerEmail.trim().toLowerCase() !== t.ownerEmail.toLowerCase()) {
+    throw fail.bad('The owner email confirmation did not match.');
+  }
+
+  // Make the account and its hosted pages unavailable before removing files.
+  await db.update(tenants).set({ status: 'suspended', suspendedAt: new Date() }).where(eq(tenants.id, id));
+  await db.update(deployments).set({ status: 'deleted', updatedAt: new Date() }).where(eq(deployments.tenantId, id));
+  const storage = await storageFor(db);
+  await storage.removePrefix(`sites/${id}/`);
+  await storage.removePrefix(`avatars/${id}/`);
+
+  // targetTenantId is intentionally null so this audit entry survives the cascade.
+  await db.transaction(async (tx) => {
+    await tx.insert(adminActionLog).values({
+      adminId, action: 'account_deleted', targetTenantId: null,
+      note: `Deleted account "${t.businessName}" (tenant ${t.id}).`,
+    });
+    await tx.delete(tenants).where(eq(tenants.id, id));
+  });
   return { ok: true };
 }
 
