@@ -122,7 +122,7 @@
   }
 
   // ---------------------------------------------------------------- platform settings
-  var SECTION_LABELS = [['branding', 'Branding'], ['pricing', 'Pricing & limits'], ['billing', 'Payments (Polar)'], ['email', 'Email'], ['ai', 'AI'], ['telegram', 'Telegram'], ['signup', 'Signup']];
+  var SECTION_LABELS = [['branding', 'Branding'], ['pricing', 'Pricing & limits'], ['billing', 'Payments'], ['email', 'Email'], ['ai', 'AI'], ['telegram', 'Telegram'], ['signup', 'Signup']];
 
   function secretField(section, key, label) {
     var sec = S.platform[section].secrets[key] || {};
@@ -154,11 +154,15 @@
             '<td><input class="input" style="width:100px" type="number" min="0" step="0.5" data-plan="' + p + '" data-budget value="' + pl.deepBudgetUsd + '" /></td></tr>';
         }).join('') + '</tbody></table></div>';
     } else if (sec === 'billing') {
-      body = '<div class="small" style="margin-bottom:16px">Polar.sh handles checkout and subscriptions. Set the Polar webhook endpoint to <span class="mono">' + esc(location.origin) + '/api/polar/webhook</span>.</div><div class="form-grid">' +
-        secretField('billing', 'polarAccessToken', 'Polar access token') + secretField('billing', 'polarWebhookSecret', 'Polar webhook secret') +
-        textField('polarOrganizationId', 'Polar organization ID', v.polarOrganizationId) + textField('polarApiUrl', 'Polar API URL', v.polarApiUrl, 'type="url"') + '</div>' +
-        '<div class="label" style="margin:20px 0 8px">Product ID per plan</div><div class="form-grid">' + PLANS.map(function (p) { return '<div class="field"><label>' + cap(p) + '</label><input class="input mono" data-map="productIds" data-plan="' + p + '" value="' + esc(v.productIds[p] || '') + '" /></div>'; }).join('') + '</div>' +
-        '<div class="label" style="margin:20px 0 8px">Static checkout link per plan (optional fallback)</div><div class="form-grid">' + PLANS.map(function (p) { return '<div class="field"><label>' + cap(p) + '</label><input class="input" type="url" data-map="checkoutUrls" data-plan="' + p + '" value="' + esc(v.checkoutUrls[p] || '') + '" /></div>'; }).join('') + '</div>' +
+      body = '<div class="small" style="margin-bottom:16px">Choose the provider used for new signups and upgrades. Webhook signatures are required before paid plans are activated. Bachs supports recurring card subscriptions. NOWPayments creates crypto invoices; each renewal is currently a new invoice.</div>' +
+        '<div class="form-grid"><div class="field"><label>Active payment provider</label><select class="select" data-k="provider"><option value="polar"' + (v.provider === 'polar' ? ' selected' : '') + '>Polar</option><option value="bachs"' + (v.provider === 'bachs' ? ' selected' : '') + '>Bachs</option><option value="nowpayments"' + (v.provider === 'nowpayments' ? ' selected' : '') + '>NOWPayments</option></select></div></div>' +
+        '<div class="label" style="margin:20px 0 8px">Bachs</div><div class="small" style="margin-bottom:10px">Webhook: <span class="mono">' + esc(location.origin) + '/api/bachs/webhook</span> — subscribe to customer.subscription.created, customer.subscription.updated, customer.subscription.deleted.</div><div class="form-grid">' +
+        secretField('billing', 'bachsApiKey', 'Bachs secret API key') + secretField('billing', 'bachsWebhookSecret', 'Bachs webhook signing secret') + textField('bachsApiUrl', 'Bachs API URL', v.bachsApiUrl, 'type="url"') + '</div>' +
+        '<div class="label" style="margin:12px 0 8px">Bachs product ID per plan</div><div class="form-grid">' + PLANS.map(function (p) { return '<div class="field"><label>' + cap(p) + '</label><input class="input mono" data-map="bachsProductIds" data-plan="' + p + '" value="' + esc(v.bachsProductIds[p] || '') + '" /></div>'; }).join('') + '</div>' +
+        '<div class="label" style="margin:20px 0 8px">NOWPayments</div><div class="small" style="margin-bottom:10px">Webhook/IPN callback: <span class="mono">' + esc(location.origin) + '/api/nowpayments/webhook</span>. Configure this URL in the NOWPayments account and use its IPN secret here.</div><div class="form-grid">' +
+        secretField('billing', 'nowPaymentsApiKey', 'NOWPayments API key') + secretField('billing', 'nowPaymentsIpnSecret', 'NOWPayments IPN secret') + textField('nowPaymentsApiUrl', 'NOWPayments API URL', v.nowPaymentsApiUrl, 'type="url"') + '</div>' +
+        '<div class="label" style="margin:20px 0 8px">Polar (existing integration)</div><div class="form-grid">' + secretField('billing', 'polarAccessToken', 'Polar access token') + secretField('billing', 'polarWebhookSecret', 'Polar webhook secret') + textField('polarOrganizationId', 'Polar organization ID', v.polarOrganizationId) + textField('polarApiUrl', 'Polar API URL', v.polarApiUrl, 'type="url"') + '</div>' +
+        '<div class="label" style="margin:20px 0 8px">Polar product IDs</div><div class="form-grid">' + PLANS.map(function (p) { return '<div class="field"><label>' + cap(p) + '</label><input class="input mono" data-map="productIds" data-plan="' + p + '" value="' + esc(v.productIds[p] || '') + '" /></div>'; }).join('') + '</div>' +
         toggle('allowDirectPlanChange', 'Allow plan changes without payment', v.allowDirectPlanChange, 'For demos and testing only — upgrades apply instantly and nothing is charged.');
     } else if (sec === 'email') {
       body = '<div class="small" style="margin-bottom:16px">SMTP is used when a host is set; otherwise Resend; otherwise emails are only logged.</div><div class="form-grid">' +

@@ -345,7 +345,11 @@ const PLATFORM_SCHEMAS = {
     addOns: z.object({ extraDeploymentMonthly: z.number().min(0).max(100_000).optional() }).nullable().optional(),
   }),
   billing: z.object({
+    provider: z.enum(['polar', 'bachs', 'nowpayments']).nullable().optional(),
     polarAccessToken: secret, polarWebhookSecret: secret, polarOrganizationId: str(200), polarApiUrl: z.string().url().nullable().optional(),
+    bachsApiKey: secret, bachsWebhookSecret: secret, bachsApiUrl: z.string().url().nullable().optional(),
+    bachsProductIds: perPlanOf(z.string().max(200)).nullable().optional(),
+    nowPaymentsApiKey: secret, nowPaymentsIpnSecret: secret, nowPaymentsApiUrl: z.string().url().nullable().optional(),
     productIds: perPlanOf(z.string().max(200)).nullable().optional(), checkoutUrls: perPlanOf(z.union([z.string().url(), z.literal('')])).nullable().optional(),
     allowDirectPlanChange: z.boolean().nullable().optional(),
   }),

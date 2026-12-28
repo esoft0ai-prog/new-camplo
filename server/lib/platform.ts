@@ -24,7 +24,11 @@ export interface PlatformSettings {
     addOns: { extraDeploymentMonthly: number };
   };
   billing: {
+    provider: 'polar' | 'bachs' | 'nowpayments';
     polarAccessToken: string; polarWebhookSecret: string; polarOrganizationId: string; polarApiUrl: string;
+    bachsApiKey: string; bachsWebhookSecret: string; bachsApiUrl: string;
+    bachsProductIds: Record<Plan, string>;
+    nowPaymentsApiKey: string; nowPaymentsIpnSecret: string; nowPaymentsApiUrl: string;
     productIds: Record<Plan, string>; checkoutUrls: Record<Plan, string>; allowDirectPlanChange: boolean;
   };
   email: { smtpHost: string; smtpPort: number; smtpUser: string; smtpPass: string; fromAddress: string; resendApiKey: string };
@@ -37,7 +41,7 @@ export const SECTIONS: Section[] = ['branding', 'pricing', 'billing', 'email', '
 
 /** Fields that are secrets, per section, and the key family that seals them. */
 export const SECRETS: Partial<Record<Section, { purpose: KeyPurpose; fields: string[] }>> = {
-  billing: { purpose: 'integration', fields: ['polarAccessToken', 'polarWebhookSecret'] },
+  billing: { purpose: 'integration', fields: ['polarAccessToken', 'polarWebhookSecret', 'bachsApiKey', 'bachsWebhookSecret', 'nowPaymentsApiKey', 'nowPaymentsIpnSecret'] },
   email: { purpose: 'integration', fields: ['smtpPass', 'resendApiKey'] },
   ai: { purpose: 'ai', fields: ['openRouterApiKey'] },
   telegram: { purpose: 'telegram', fields: ['botToken', 'webhookSecret'] },
@@ -57,8 +61,12 @@ function defaults(): PlatformSettings {
       addOns: { extraDeploymentMonthly: 15 },
     },
     billing: {
+      provider: (process.env.BILLING_PROVIDER as PlatformSettings['billing']['provider']) || 'polar',
       polarAccessToken: config.polarAccessToken, polarWebhookSecret: config.polarWebhookSecret, polarOrganizationId: config.polarOrganizationId,
       polarApiUrl: config.polarApiUrl, productIds: perPlan((p) => config.polarProductId(p)),
+      bachsApiKey: '', bachsWebhookSecret: '', bachsApiUrl: 'https://api.bachs.io',
+      bachsProductIds: perPlan(() => ''),
+      nowPaymentsApiKey: '', nowPaymentsIpnSecret: '', nowPaymentsApiUrl: 'https://api.nowpayments.io',
       checkoutUrls: perPlan((p) => process.env[`POLAR_CHECKOUT_URL_${p.toUpperCase()}`] ?? ''),
       allowDirectPlanChange: process.env.ALLOW_DIRECT_PLAN_CHANGE === 'true',
     },

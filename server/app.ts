@@ -26,7 +26,7 @@ import { bindDatabase, maybeSweep, runSweeps } from './jobs/scheduler.js';
 import { ingestDeployment, ingestLifecycle, ingestNamed } from './services/leads.js';
 import { retrospectivePdf } from './services/campaigns.js';
 import { resolveSite, serveSiteFile, siteUnavailable } from './services/pages.js';
-import { handlePolarEvent, ingestErrors, verifyPolarSignature } from './services/admin.js';
+import { handleBachsEvent, handleNowPaymentsEvent, handlePolarEvent, ingestErrors, verifyBachsSignature, verifyNowPaymentsSignature, verifyPolarSignature } from './services/admin.js';
 import { handleUpdate, webhookSecretFor } from './services/telegram.js';
 
 // server/app.ts (tsx) → ../public; dist/server/app.js (compiled) → ../../public.
@@ -169,6 +169,17 @@ export function createApp() {
     if (!(await verifyPolarSignature(req.body as Buffer, req.headers))) { res.status(401).json({ ok: false }); return; }
     const r = await handlePolarEvent(db, JSON.parse((req.body as Buffer).toString('utf8')));
     res.json(r);
+  }));
+  app.post('/api/bachs/webhook', raw, wrap(async (req, res, db) => {
+    const body = req.body as Buffer;
+    if (!(await verifyBachsSignature(body, req.header('x-bachs-signature-v2')))) { res.status(401).json({ ok: false }); return; }
+    res.json(await handleBachsEvent(db, JSON.parse(body.toString('utf8'))));
+  }));
+  app.post('/api/nowpayments/webhook', raw, wrap(async (req, res, db) => {
+    const body = req.body as Buffer;
+    const payload = JSON.parse(body.toString('utf8')) as Record<string, any>;
+    if (!(await verifyNowPaymentsSignature(payload, req.header('x-nowpayments-sig')))) { res.status(401).json({ ok: false }); return; }
+    res.json(await handleNowPaymentsEvent(db, payload));
   }));
 
   // Telegram webhooks (ADL D-NEW-16): the Camplo-wide bot, then per-workspace bots. Both require Telegram's

@@ -267,6 +267,56 @@ export async function handlePolarEvent(db: DB, evt: { type: string; data: any })
   return { handled: true };
 }
 
+/** Bachs v2 signed webhooks. Subscription access is granted only by signed subscription events. */
+export async function verifyBachsSignature(raw: Buffer, header: string | undefined): Promise<boolean> {
+  const secret = (await platform()).billing.bachsWebhookSecret;
+  if (!secret || !header) return false;
+  const parts = header.split(',').map((x) => x.split('='));
+  const ts = Number(parts.find(([k]) => k === 't')?.[1]);
+  if (!ts || Math.abs(Date.now() / 1000 - ts) > 300) return false;
+  const expected = createHmac('sha256', secret).update(`${ts}.${raw.toString('utf8')}`).digest('hex');
+  return parts.filter(([k]) => k === 'v1').some(([, sig]) => !!sig && safeEqual(sig, expected));
+}
+
+export async function handleBachsEvent(db: DB, evt: { type: string; data: any }) {
+  const d = evt.data ?? {};
+  const tenantId: string | undefined = d.metadata?.tenant_id ?? d.checkout?.metadata?.tenant_id;
+  const [t] = tenantId ? await db.select().from(tenants).where(eq(tenants.id, tenantId)) : [];
+  if (!t) return { handled: false };
+  const plan = await planForProduct(d.product_id ?? d.product?.id, d.metadata?.plan, d.product?.name);
+  if (evt.type === 'customer.subscription.created' || evt.type === 'customer.subscription.updated') {
+    const active = ['active', 'trialing', 'past_due'].includes(String(d.status));
+    await db.update(tenants).set({ polarSubscriptionId: d.subscription_id ?? d.id ?? t.polarSubscriptionId, polarCustomerId: d.customer?.customer_id ?? t.polarCustomerId,
+      ...(active && plan ? { plan } : {}), ...(d.status === 'canceled' || d.status === 'unpaid' ? { status: 'suspended', suspendedAt: new Date() } : {}) }).where(eq(tenants.id, t.id));
+  } else if (evt.type === 'customer.subscription.deleted') {
+    await db.update(tenants).set({ status: 'suspended', suspendedAt: new Date() }).where(eq(tenants.id, t.id));
+    await scheduleSuspensionGrace(t.id);
+  }
+  return { handled: true };
+}
+
+/** NOWPayments IPN signature uses HMAC-SHA512 over JSON with recursively sorted keys. */
+export async function verifyNowPaymentsSignature(payload: Record<string, unknown>, header: string | undefined): Promise<boolean> {
+  const secret = (await platform()).billing.nowPaymentsIpnSecret;
+  if (!secret || !header) return false;
+  const sorted = (x: unknown): unknown => Array.isArray(x) ? x.map(sorted) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x as Record<string, unknown>).sort().map((k) => [k, sorted((x as Record<string, unknown>)[k])])) : x;
+  const expected = createHmac('sha512', secret).update(JSON.stringify(sorted(payload))).digest('hex');
+  return safeEqual(header.toLowerCase(), expected.toLowerCase());
+}
+
+export async function handleNowPaymentsEvent(db: DB, evt: Record<string, any>) {
+  if (evt.payment_status !== 'finished' && evt.payment_status !== 'confirmed') return { handled: false };
+  const order = String(evt.order_id ?? '');
+  const split = order.lastIndexOf(':');
+  if (split < 1) return { handled: false };
+  const tenantId = order.slice(0, split), plan = order.slice(split + 1);
+  if (!['starter', 'growth', 'watchtower', 'agency'].includes(plan)) return { handled: false };
+  const [t] = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+  if (!t) return { handled: false };
+  await db.update(tenants).set({ plan: plan as typeof t.plan, polarOrderId: String(evt.payment_id ?? evt.invoice_id ?? t.polarOrderId) }).where(eq(tenants.id, t.id));
+  return { handled: true };
+}
+
 
 // ------------------------------------------------------------------ error monitoring
 
