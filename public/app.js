@@ -1902,7 +1902,7 @@
       (function poll() {
         api('/pages/upload/' + id + '/status').then(function (st) {
           if (st.status === 'ready') return resolve(st);
-          if (st.status === 'failed') return reject(new Error(st.failureReason ? 'Deployment failed: ' + st.failureReason : 'Deployment failed. Try again.'));
+          if (st.status === 'failed') return reject(new Error(st.failureReason ? 'Page deployment failed: ' + st.failureReason : 'Page deployment failed. Try again.'));
           var bar = document.getElementById('upProg'); if (bar) bar.style.width = Math.min(95, 40 + tries * 5) + '%';
           if (++tries > 120) return reject(new Error('Deployment is taking longer than expected. Check Pages in a minute.'));
           setTimeout(poll, 1500);
